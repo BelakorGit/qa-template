@@ -1,0 +1,140 @@
+#!/usr/bin/env python3
+"""Records that the commit gate reads.
+
+SubagentStop: validate the subagent's JSON record against .claude/schemas/record.schema.json and
+store it with the hash of the current diff; for the test-writer, snapshot the tests it wrote.
+PostToolUse(Bash, `just verify`): store the script's own VERIFY-RESULT, so no model can claim a
+green run. PostToolUse fires only when the command succeeded.
+"""
+
+from __future__ import annotations
+
+import json
+import re
+from typing import Any
+
+from _lib import (
+    KIT,
+    SERIOUS,
+    active_task,
+    block,
+    change_hash,
+    changed_files,
+    emit,
+    is_test_path,
+    now,
+    policy,
+    read_event,
+    save_record,
+    snapshot,
+    snapshot_tests,
+    state_path,
+    write_json,
+)
+
+TYPES = {"object": dict, "array": list, "string": str, "integer": int}
+VERIFY_COMMAND = re.compile(r"just\s+verify(\s+(green|red))?")
+
+
+def extract_json(text: str) -> Any:
+    candidates = re.findall(r"```(?:json)?\s*(\{.*?\})\s*```", text, re.DOTALL)[::-1]
+    if "{" in text:
+        candidates.append(text[text.find("{") : text.rfind("}") + 1])
+    for candidate in candidates:
+        try:
+            return json.loads(candidate)
+        except json.JSONDecodeError:
+            continue
+    return None
+
+
+def validate(data: Any, schema: dict[str, Any], where: str = "$") -> list[str]:
+    if "enum" in schema and data not in schema["enum"]:
+        return [f"{where} must be one of {schema['enum']}"]
+    kind = schema.get("type")
+    if kind and (not isinstance(data, TYPES[kind]) or (kind == "integer" and isinstance(data, bool))):
+        return [f"{where} must be a {kind}"]
+    errors: list[str] = []
+    if kind == "object":
+        errors += [f"{where}.{key} is required" for key in schema.get("required", []) if key not in data]
+        props = schema.get("properties", {})
+        for key, value in data.items():
+            if key in props:
+                errors += validate(value, props[key], f"{where}.{key}")
+            elif schema.get("additionalProperties") is False:
+                errors.append(f"{where}.{key} is not allowed")
+    elif kind == "array":
+        for i, item in enumerate(data):
+            errors += validate(item, schema.get("items", {}), f"{where}[{i}]")
+    elif kind == "string" and len(data) > schema.get("maxLength", len(data)):
+        errors.append(f"{where} is longer than {schema['maxLength']} characters")
+    elif kind == "integer" and data < schema.get("minimum", data):
+        errors.append(f"{where} is below {schema['minimum']}")
+    return errors
+
+
+def consistency(record: dict[str, Any]) -> list[str]:
+    serious = [f for f in record.get("findings", []) if f.get("severity") in SERIOUS]
+    if record["verdict"] in ("pass", "pass_with_minors") and serious:
+        return ["the verdict says pass, but blocker or major findings are listed"]
+    if record["verdict"] == "pass" and record.get("findings"):
+        return ["a pass lists no findings; use pass_with_minors for minor ones"]
+    if record["verdict"] == "changes_requested" and not serious:
+        return ["changes_requested needs at least one blocker or major finding"]
+    return []
+
+
+def on_subagent_stop(event: dict[str, Any]) -> None:
+    agent = event.get("agent_type") or ""
+    if agent not in policy()["agents"]["recorded"]:
+        return
+    schema = json.loads((KIT / "schemas" / "record.schema.json").read_text(encoding="utf-8"))
+    data = extract_json(event.get("last_assistant_message") or "")
+    errors = ["no JSON object found"] if data is None else (validate(data, schema) or consistency(data))
+    if errors:
+        if event.get("stop_hook_active"):
+            emit(
+                {
+                    "systemMessage": f"{agent} returned an invalid record again; nothing was stored: {'; '.join(errors[:3])}"
+                }
+            )
+        block(
+            "Return only the JSON record that .claude/schemas/record.schema.json describes. Problems: "
+            + "; ".join(errors[:5])
+        )
+    save_record(agent, data)
+    tid = active_task()
+    if agent == policy()["agents"]["test_writer"] and tid:
+        snapshot_tests(tid, [f for f in changed_files() if f.endswith(".py") and is_test_path(f)])
+
+
+def on_verify(event: dict[str, Any]) -> None:
+    command = ((event.get("tool_input") or {}).get("command") or "").strip()
+    if not VERIFY_COMMAND.fullmatch(command):
+        return  # only the bare recipe counts; anything chained to it could print a fake result
+    stdout = (event.get("tool_response") or {}).get("stdout") or ""
+    line = next(
+        (ln for ln in reversed(stdout.splitlines()) if ln.startswith("VERIFY-RESULT ")),
+        None,
+    )
+    if not line:
+        return
+    result = json.loads(line.removeprefix("VERIFY-RESULT "))
+    diff = change_hash()
+    if result.get("diff") != diff or result.get("status") != "pass":
+        return
+    if result.get("mode") == "red":
+        tid = result.get("task")
+        snap = snapshot(tid) if tid else None
+        if snap and result.get("snapshot") == snap.get("id"):
+            write_json(state_path("red", f"{tid}.json"), {**result, "at": now()})
+    else:
+        save_record("verify-run", result, diff)
+
+
+if __name__ == "__main__":
+    incoming = read_event()
+    if incoming.get("hook_event_name") == "PostToolUse":
+        on_verify(incoming)
+    else:
+        on_subagent_stop(incoming)

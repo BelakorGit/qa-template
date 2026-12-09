@@ -1,0 +1,44 @@
+---
+name: implement-task
+description: Run one task from docs/progress/tasks end to end - plan, a person's approval, failing tests first, code, verify, review, commit gate. Use when the person types /implement-task <id>.
+argument-hint: <task id, e.g. P1-03>
+disable-model-invocation: true
+allowed-tools: Bash(cat *) Bash(echo *) Bash(git status *)
+---
+# Implement $0
+
+The task file:
+!`cat docs/progress/tasks/$0.md || echo "There is no task $0: stop and tell the person."`
+
+Repository state:
+!`git status --short --branch`
+
+Work through these steps in order. Don't skip one, and change only the task's `files`.
+
+1. **Load.** Read the task file above, then only the blueprint sections in its `sections`
+   (docs/blueprint/NN-*.md; for a long section, Grep for the subsection it names). If a task in
+   `depends` isn't `done`, stop and tell the person. Work on the branch `task/$0`
+   (`git switch -c task/$0`, or `git switch task/$0` if it exists).
+2. **Plan.** Replace the placeholder under `## Plan` with: the files you'll create or change, the
+   approach in a few lines, each library API you'll rely on with its installed version (check the
+   installed package or its official docs, never memory), and how each acceptance check will be
+   proven. Set `status: planned`. Spawn the **pattern-reviewer** on the plan and fix its blockers
+   and majors. Then stop and ask the person to read the plan and type `approve $0`.
+3. **Approval.** The prompt hook records it. Set `status: approved`. Changing the plan or `files`
+   afterwards voids the approval, so ask again if you must.
+4. **Tests first.** Spawn the **test-writer** with the task id. Then spawn the **verifier** to run
+   `just verify red`: every new test must fail before the code exists. A test that already passes,
+   or is broken rather than red, goes back to the test-writer with the verifier's output.
+5. **Code.** Write the code and the docs the task names until its tests pass. Never edit the
+   test-writer's tests; if one is wrong, send it back to the test-writer with the reason.
+6. **Verify.** Spawn the **verifier** to run `just verify`: static checks, then the task's tests
+   three times in random order. Fix what fails.
+7. **Review.** Run /review. Fix every blocker and major, log minors under `## Log`, then run
+   `just verify` and /review again, because records belong to the exact diff. If two review rounds
+   still leave a blocker or major, set `status: blocked`, write what you tried under `## Log`, stop.
+8. **Commit.** Set `status: done` and add one line to docs/progress/LOG.md
+   (`- <date> $0 <title>: <summary>`). Then `git add -A` and
+   `git commit -m "<type>(<scope>): <summary> [$0]"`. The commit gate decides; if it refuses, fix
+   what it names and return to the step it points to.
+9. **Report.** List the commands you ran and their results, each reviewer's verdict and the minors
+   you logged. The person pushes `task/$0`, opens the pull request and merges it.

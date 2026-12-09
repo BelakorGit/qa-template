@@ -1,0 +1,11 @@
+# Files that define "green" need a code owner's review (section 23, Phase 0.0, rule 5).
+# Replace the team below with your GitHub user or team, then require code-owner review on main.
+*                     @BelakorGit
+/.claude/             @BelakorGit
+/CLAUDE.md            @BelakorGit
+/AGENTS.md            @BelakorGit
+/REVIEW.md            @BelakorGit
+/justfile             @BelakorGit
+/pyproject.toml       @BelakorGit
+/docs/blueprint/      @BelakorGit
+/.github/             @BelakorGit

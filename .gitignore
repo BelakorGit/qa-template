@@ -1,0 +1,17 @@
+# Builder kit: per-person settings and the hooks' records stay local
+.claude/settings.local.json
+.claude/state/
+
+# Python and tools
+.venv/
+__pycache__/
+*.py[cod]
+.pytest_cache/
+.ruff_cache/
+.coverage
+reports/
+
+# Secrets never enter Git (section 7)
+.env
+.env.*
+!.env.example

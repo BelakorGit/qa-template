@@ -1,0 +1,154 @@
+# Builder-kit policy (blueprint section 23, Phase 0.0): the one place for the paths, patterns and
+# reviewer rules the hooks enforce. Changing it changes what "green" means, so a person approves
+# every edit (edit_guard asks, CODEOWNERS reviews) and each change ships with a test.
+
+[paths]
+guardrails = [".claude/**", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "docs/blueprint/**",
+              ".github/**", "**/ruff.toml", "pyrightconfig.json", ".pre-commit-config.yaml", "prek.toml"]
+# pyproject.toml tables that define green; an edit that changes one asks a person
+green_tables = ["tool.ruff", "tool.pyright", "tool.pytest", "tool.importlinter", "tool.coverage",
+                "tool.mutmut", "tool.deptry"]
+tests = ["tests/**", "framework_tests/**", "**/tests/**", "**/test_*.py", "**/*_test.py", "**/conftest.py"]
+progress = ["docs/progress/**"]
+tasks_dir = "docs/progress/tasks"
+log = "docs/progress/LOG.md"
+
+[agents]
+readonly = ["code-reviewer", "pattern-reviewer", "security-reviewer", "verifier"]
+test_writer = "test-writer"
+recorded = ["test-writer", "code-reviewer", "pattern-reviewer", "security-reviewer", "verifier"]
+
+[reviewers]
+always = ["code-reviewer", "pattern-reviewer"]
+security = "security-reviewer"
+security_paths = [".claude/**", ".github/**", "justfile", "pyproject.toml", "docker/**",
+                  "plugins/ci-*/**", "plugins/security-*/**", "plugins/ai-*/**", "plugins/mcp-server/**",
+                  "plugins/tracker-*/**", "plugins/tms-*/**", "apps/qa-console/app/**",
+                  "packages/qakit/src/qakit/config/**", "packages/qakit/src/qakit/observability/**",
+                  "packages/qakit/src/qakit/defects/**", "config/ai.yaml", "config/pentest-scope.yaml",
+                  "**/*secret*", "**/*token*", "**/*auth*"]
+
+[review]
+max_rounds = 2
+
+[stop]
+max_blocks = 3
+
+[commit]
+message = '^(feat|fix|docs|test|refactor|perf|build|ci|chore)(\([a-z0-9._/-]+\))?!?: \S.* \[(?P<task>P\d+(\.\d+)?-\d{2})\]$'
+
+# Section 8 bans, refused by edit_guard in test and SUT code. ruff and Semgrep enforce them again
+# from phase 0; the hook tells the agent why at once.
+[bans_scope]
+paths = ["tests/**", "packages/sut/**"]
+
+[[bans]]
+regex = 'time\.sleep\('
+why = "Wait on state with expect() or qakit.eventually(), never with time.sleep (section 8)."
+
+[[bans]]
+regex = 'wait_for_timeout\('
+why = "Wait on state, never on time: no wait_for_timeout (section 8)."
+
+[[bans]]
+regex = '''xpath=|locator\(\s*["']//'''
+why = "Use role, label or data-testid locators, never XPath (section 9)."
+
+[[bans]]
+regex = 'pytest\.mark\.(order|dependency)\b|pytest_order|pytest_dependency'
+why = "Tests pass in any order: no ordering or dependency plugins (section 8)."
+
+[[bans]]
+regex = 'pytest\.(mark\.)?(skip|skipif|xfail)\b'
+unless = '[A-Z][A-Z0-9]+-\d+'
+why = "A skip or xfail names its ticket in the reason, such as BUG-123 (section 14)."
+
+[bash]
+# Shell commands may not change these; edits go through Edit or Write, where edit_guard sees them.
+protected = [".claude/", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "docs/blueprint/",
+             ".github/", "docs/progress/tasks/", "pyproject.toml", ".git/"]
+write_commands = ['\bsed\b.*\s-i', '\bperl\b.*\s-\w*i', '\b(cp|mv|rm|rmdir|truncate|ln|chmod|chown|touch|install|dd|tee|unlink)\b',
+                  '\bpython3?\b.*\s-c\b', '\bgit\s+(checkout|restore|rm|mv)\b']
+# What the read-only subagents may run
+readonly_allow = ['^git\s+(diff|log|show|status|blame|ls-files|rev-parse|grep)\b',
+                  '^(ls|cat|head|tail|wc|grep|rg|find|tree|stat|file|sort|uniq|cut|diff|echo)\b',
+                  '^cd\s', '^python3\s+\.claude/hooks/checks\.py\s+(reviewers|next)\b',
+                  '^uv\s+run\s+pytest\b.*--collect-only']
+verifier_allow = ['^just\s+(verify|check|check-fast|hooks-test)\b', '^gh\s+run\s+(view|list)\b',
+                  '^git\s+(status|diff|log)\b', '^(cat|head|tail|grep|ls)\b']
+readonly_forbid = '''(\s-delete\b|\s-exec(dir)?\b|\s-fprint|(?<![<>&\d])>{1,2}|\btee\b|\bsed\b.*\s-i)'''
+
+# Refused for everyone, in every permission mode: a hook's deny always holds.
+[[bash.deny]]
+regex = '\bgit\s+push\b.*(\s--force(-with-lease)?\b|\s-f\b|\s\+\S)'
+why = "No force push."
+
+[[bash.deny]]
+regex = '\bgit\s+push\b.*\b(main|master)\b'
+why = "Never push to main: push a task branch and let a person merge the pull request."
+
+[[bash.deny]]
+regex = '--no-verify\b|(^|[\s;&|])(SKIP|PREK_SKIP|PRE_COMMIT_ALLOW_NO_CONFIG)=|\bcore\.hooksPath\b'
+why = "Never skip or redirect the git hooks: they are part of the gate."
+
+[[bash.deny]]
+regex = '\b(ba|z)?sh\s+-c\b.*\bgit\b.*\bcommit\b|\beval\b.*\bcommit\b|\bpython3?\b.*\s-c\b.*\bgit\b.*\bcommit\b'
+why = "Run git commit directly, so the commit gate sees it."
+
+[[bash.deny]]
+regex = '\bgit\s+(reset\s+--hard|clean\s+-\S*[fdx]|stash\s+(drop|clear))\b'
+why = "That command throws work away. Ask the person to run it if it's really needed."
+
+[[bash.deny]]
+regex = '\bgit\s+(checkout|restore)\s+(--\s+)?\.(\s|$)'
+why = "Don't discard every change at once; ask the person."
+
+[[bash.deny]]
+regex = '\bgit\s+commit\b.*\s--amend\b'
+why = "Don't amend: each task is one new commit through the gate."
+
+[[bash.deny]]
+regex = '\brm\s+-\S*[rR]\S*\s+(/|~|\.|\.\.|\*|\.git|\.claude)/?(\s|$)'
+why = "No broad rm -r."
+
+[[bash.deny]]
+regex = '(^|[\s;&|(])(pip3?|python3?\s+-m\s+pip)\s+install\b|\buv\s+pip\s+install\b'
+why = "Dependencies go through `uv add`, which a person approves; never pip install."
+
+[[bash.deny]]
+regex = '(^|[\s;&|(])(curl|wget)\b'
+why = "No raw downloads. Read docs with WebFetch from the allowed domains."
+
+# Credentials: prompt_guard uses every rule, stop_gate only the ones that aren't generic.
+[[secrets]]
+name = "AWS access key"
+regex = 'A(KIA|SIA)[0-9A-Z]{16}'
+
+[[secrets]]
+name = "GitHub token"
+regex = 'gh[pousr]_[A-Za-z0-9]{36,}|github_pat_[A-Za-z0-9_]{40,}'
+
+[[secrets]]
+name = "Anthropic API key"
+regex = 'sk-ant-[A-Za-z0-9_-]{20,}'
+
+[[secrets]]
+name = "OpenAI-style API key"
+regex = 'sk-(proj-)?[A-Za-z0-9_-]{32,}'
+
+[[secrets]]
+name = "Slack token"
+regex = 'xox[baprs]-[A-Za-z0-9-]{10,}'
+
+[[secrets]]
+name = "Google API key"
+regex = 'AIza[0-9A-Za-z_-]{35}'
+
+[[secrets]]
+name = "private key"
+regex = '-----BEGIN [A-Z ]*PRIVATE KEY-----'
+
+[[secrets]]
+name = "password or key in an assignment"
+regex = '''(?i)\b(password|passwd|secret|api[_-]?key|access[_-]?token)\b["']?\s*[:=]\s*["'](?!secret://|\$\{|<)[^\s"'<>]{8,}["']'''
+generic = true

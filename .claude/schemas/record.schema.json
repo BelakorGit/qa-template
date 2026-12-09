@@ -1,0 +1,40 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Subagent record",
+  "description": "The one JSON object every builder subagent returns. record.py validates it and stores it with the hash of the diff it checked.",
+  "type": "object",
+  "required": ["verdict", "summary", "findings"],
+  "additionalProperties": false,
+  "properties": {
+    "verdict": { "enum": ["pass", "pass_with_minors", "changes_requested", "fail"] },
+    "summary": { "type": "string", "maxLength": 600 },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["severity", "file", "line", "rule", "message"],
+        "additionalProperties": false,
+        "properties": {
+          "severity": { "enum": ["blocker", "major", "minor"] },
+          "file": { "type": "string" },
+          "line": { "type": "integer", "minimum": 0 },
+          "rule": { "type": "string", "description": "The blueprint section or REVIEW.md rule the finding cites" },
+          "message": { "type": "string" },
+          "fix": { "type": "string" }
+        }
+      }
+    },
+    "tests": { "type": "array", "items": { "type": "string" }, "description": "test-writer: node IDs of the tests it wrote" },
+    "checked": { "type": "array", "items": { "type": "string" }, "description": "Acceptance checks or blueprint rules covered" },
+    "commands": {
+      "type": "array",
+      "description": "verifier: what it ran",
+      "items": {
+        "type": "object",
+        "required": ["cmd", "exit"],
+        "additionalProperties": false,
+        "properties": { "cmd": { "type": "string" }, "exit": { "type": "integer" } }
+      }
+    }
+  }
+}

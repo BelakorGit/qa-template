@@ -1,0 +1,65 @@
+{
+  "$schema": "https://json.schemastore.org/claude-code-settings.json",
+  "permissions": {
+    "allow": [
+      "Bash(just *)", "Bash(uv run *)", "Bash(uv sync *)", "Bash(git diff *)", "Bash(git log *)",
+      "Bash(git show *)", "Bash(git status *)", "Bash(git add *)", "Bash(git switch *)", "Bash(git commit *)",
+      "Bash(gh run view *)", "Bash(python3 .claude/hooks/checks.py *)", "Bash(python3 .claude/hooks/commit_gate.py --check *)",
+      "WebFetch(domain:docs.pytest.org)", "WebFetch(domain:playwright.dev)",
+      "WebFetch(domain:docs.astral.sh)", "WebFetch(domain:docs.pydantic.dev)"
+    ],
+    "ask": [
+      "Bash(git push *)", "Bash(gh pr create *)", "Bash(uv add *)", "Bash(uv remove *)",
+      "Edit(/.claude/**)", "Edit(/CLAUDE.md)", "Edit(/AGENTS.md)", "Edit(/REVIEW.md)",
+      "Edit(/justfile)", "Edit(/docs/blueprint/**)", "Edit(/.github/**)"
+    ],
+    "deny": [
+      "Read(./.env)", "Read(./.env.*)", "Read(./secrets/**)", "Bash(curl *)", "Bash(wget *)"
+    ]
+  },
+  "hooks": {
+    "SessionStart": [
+      { "matcher": "startup|resume|clear|compact",
+        "hooks": [{ "type": "command", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/session_context.py"], "timeout": 20 }] }
+    ],
+    "UserPromptSubmit": [
+      { "hooks": [{ "type": "command", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/prompt_guard.py"], "timeout": 10, "onFailure": "block" }] }
+    ],
+    "PreToolUse": [
+      { "matcher": "Bash",
+        "hooks": [
+          { "type": "command", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/bash_guard.py"], "timeout": 10, "onFailure": "block" },
+          { "type": "command", "if": "Bash(git commit *)", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/commit_gate.py"], "timeout": 60, "onFailure": "block" }
+        ] },
+      { "matcher": "Edit|Write|MultiEdit|NotebookEdit",
+        "hooks": [{ "type": "command", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/edit_guard.py"], "timeout": 10, "onFailure": "block" }] }
+    ],
+    "PostToolUse": [
+      { "matcher": "Edit|Write|MultiEdit",
+        "hooks": [{ "type": "command", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/format_after_edit.py"], "timeout": 30 }] },
+      { "matcher": "Bash",
+        "hooks": [{ "type": "command", "if": "Bash(just verify*)", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/record.py"], "timeout": 30 }] }
+    ],
+    "SubagentStop": [
+      { "matcher": "test-writer|code-reviewer|pattern-reviewer|security-reviewer|verifier",
+        "hooks": [{ "type": "command", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/record.py"], "timeout": 30 }] }
+    ],
+    "Stop": [
+      { "hooks": [{ "type": "command", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/stop_gate.py"], "timeout": 120 }] }
+    ]
+  },
+  "sandbox": {
+    "enabled": true,
+    "filesystem": {
+      "allowWrite": ["~/.cache/uv", "~/Library/Caches/uv", "~/.local/share/uv"],
+      "denyWrite": [".claude", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "docs/blueprint", ".github"]
+    },
+    "network": {
+      "allowedDomains": ["pypi.org", "files.pythonhosted.org", "github.com", "api.github.com",
+                         "objects.githubusercontent.com", "release-assets.githubusercontent.com"]
+    }
+  },
+  "env": { "CLAUDE_CODE_MAX_SUBAGENT_SPAWN_DEPTH": "1" },
+  "autoMemoryEnabled": false,
+  "enabledPlugins": { "pyright-lsp@claude-plugins-official": true }
+}

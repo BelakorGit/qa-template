@@ -1,0 +1,22 @@
+# Phase 0.0 seed. Phase 0 turns this into the uv workspace root from section 6.
+[project]
+name = "qa-template"
+version = "0.0.0"
+requires-python = ">=3.12"
+dependencies = []
+
+[dependency-groups]
+dev = ["pytest>=9.2"]          # phase 0 adds ruff, pyright, import-linter and the rest
+
+[tool.uv]
+package = false
+exclude-newer = "7 days"       # release cooldown, section 22
+required-version = ">=0.9.17"
+
+[tool.ruff]                    # phase 0 replaces this seed with the rule set from section 22
+line-length = 120
+target-version = "py312"
+
+[tool.pyright]                 # phase 0 replaces this seed with the settings from section 22
+venvPath = "."                 # resolve imports from the project's .venv, not the system Python
+venv = ".venv"

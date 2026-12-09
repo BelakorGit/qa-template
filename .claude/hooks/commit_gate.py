@@ -1,0 +1,210 @@
+#!/usr/bin/env python3
+"""PreToolUse(Bash, if `git commit *`): the definition of done for one task.
+
+Agents without Claude Code hooks run it by hand before committing:
+    python3 .claude/hooks/commit_gate.py --check "<commit message>"
+"""
+
+from __future__ import annotations
+
+import re
+import shlex
+import sys
+
+from _lib import (
+    ROOT,
+    SERIOUS,
+    STATE,
+    ast_hash,
+    change_hash,
+    changed_files,
+    decide,
+    file_at,
+    git,
+    has_head,
+    is_approved,
+    is_test_path,
+    load_task,
+    policy,
+    read_event,
+    read_json,
+    records,
+    required_reviewers,
+    snapshot,
+    test_signature,
+    weakened,
+)
+
+SEPARATORS = re.compile(r"\s*(?:&&|\|\||;|\n)\s*")
+NEEDS_MESSAGE = (
+    "-F",
+    "--file",
+    "-e",
+    "--edit",
+    "-t",
+    "--template",
+    "-c",
+    "-C",
+    "--reuse-message",
+    "--reedit-message",
+)
+
+
+def parse_commit(segment: str) -> tuple[str | None, bool, list[str]]:
+    """Read one `git commit ...` command: (message, stages tracked changes, problems)."""
+    try:
+        argv = shlex.split(segment)
+    except ValueError:
+        return (
+            None,
+            False,
+            ["The gate could not read this command; commit with -m '<message>'."],
+        )
+    while argv and re.fullmatch(r"\w+=.*", argv[0]):
+        argv.pop(0)
+    if len(argv) < 2 or argv[0] != "git" or argv[1] != "commit":
+        return (
+            None,
+            False,
+            ["Run `git commit` directly, without git options before `commit`."],
+        )
+    args, message, stage_all, problems = argv[2:], None, False, []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        if arg in ("-m", "--message"):
+            message = args[i + 1] if i + 1 < len(args) else None
+            i += 2
+            continue
+        if arg.startswith("--message="):
+            message = arg.split("=", 1)[1]
+        elif arg.startswith("-m") and len(arg) > 2:
+            message = arg[2:]
+        elif arg == "--all":
+            stage_all = True
+        elif arg == "--no-verify":
+            problems.append("Never skip the git hooks (--no-verify).")
+        elif arg == "--amend":
+            problems.append("Don't amend: each task is one new commit through the gate.")
+        elif arg in NEEDS_MESSAGE or arg.startswith(("--file=", "--template=")):
+            problems.append("Pass the message with -m, so the gate can read it.")
+        elif re.fullmatch(r"-[a-zA-Z]+", arg):
+            flags = arg[1:]
+            if "n" in flags:
+                problems.append("Never skip the git hooks (-n).")
+            stage_all = stage_all or "a" in flags
+            if flags.endswith("m"):
+                message = args[i + 1] if i + 1 < len(args) else None
+                i += 2
+                continue
+        i += 1
+    return message, stage_all, problems
+
+
+def unstaged_paths(stage_all: bool) -> list[str]:
+    found = []
+    for line in git("status", "--porcelain", "--untracked-files=all").splitlines():
+        xy, path = line[:2], line[3:]
+        if xy == "??" or (xy[1] not in " ?" and not stage_all):
+            found.append(path)
+    return found
+
+
+def gate(
+    message: str | None,
+    problems: list[str],
+    stage_all: bool = False,
+    staged_by_command: bool = False,
+) -> list[str]:
+    rules = policy()
+    problems = list(problems)
+    first = (message or "").strip().splitlines()[0] if (message or "").strip() else ""
+    match = re.match(rules["commit"]["message"], first)
+    if not match:
+        got = f"; got {first[:80]!r}" if first else ""
+        return [
+            *problems,
+            (
+                "Name the task in a conventional commit, e.g. "
+                f'`git commit -m "feat(kernel): settings sources [P0-04]"`{got}.'
+            ),
+        ]
+    tid = match.group("task")
+    if not load_task(tid):
+        return [*problems, f"There is no task file docs/progress/tasks/{tid}.md."]
+    if not staged_by_command and (missing := unstaged_paths(stage_all)):
+        problems.append(
+            "Stage every change first (`git add -A`): one task, one commit. Not staged: " + ", ".join(missing[:5])
+        )
+    files = changed_files()
+    if not files:
+        return problems  # bookkeeping only, such as marking a task BLOCKED
+
+    if not is_approved(tid):
+        problems.append(f"A person hasn't approved {tid}'s current plan; they type `approve {tid}`.")
+    diff = change_hash()
+    found = records(diff)
+    verify = found.get("verify-run") or {}
+    if verify.get("status") != "pass":
+        problems.append(f"No passing `just verify` for this exact diff ({diff}); run it after the last change.")
+    for reviewer in required_reviewers(files):
+        record = found.get(reviewer)
+        if not record:
+            problems.append(f"No {reviewer} record for this diff ({diff}); review again after the last change.")
+            continue
+        serious = [f for f in record.get("findings", []) if f.get("severity") in SERIOUS]
+        if serious or record.get("verdict") not in ("pass", "pass_with_minors"):
+            problems.append(
+                f"{reviewer} left {len(serious)} blocker or major finding(s) open: "
+                + "; ".join(f"{f.get('file')}:{f.get('line')} {str(f.get('message'))[:70]}" for f in serious[:3])
+            )
+
+    snap = snapshot(tid)
+    if any(f.endswith(".py") and not is_test_path(f) for f in files) and not snap:
+        problems.append(f"Python code changed, but the test-writer wrote no tests for {tid}.")
+    if snap:
+        red = read_json(STATE / "red" / f"{tid}.json") or {}
+        if red.get("snapshot") != snap.get("id"):
+            problems.append(
+                "The test-writer's tests were never shown failing before the code existed; "
+                "run `just verify red` right after the test-writer."
+            )
+        for path, info in snap.get("files", {}).items():
+            full = ROOT / path
+            if not full.exists():
+                problems.append(f"{path}, written by the test-writer, was deleted.")
+            elif ast_hash(full.read_text(encoding="utf-8")) != info.get("hash"):
+                problems.append(f"{path} changed after the test-writer wrote it; send it back to the test-writer.")
+    if has_head():
+        for path in (f for f in files if f.endswith(".py") and is_test_path(f)):
+            before = file_at("HEAD", path)
+            if before is not None:
+                full = ROOT / path
+                after = full.read_text(encoding="utf-8") if full.exists() else ""
+                problems += [f"{path}: {p}" for p in weakened(test_signature(before), test_signature(after))]
+
+    log = ROOT / rules["paths"]["log"]
+    if tid not in (log.read_text(encoding="utf-8") if log.exists() else ""):
+        problems.append(f"Add {tid}'s line to docs/progress/LOG.md before committing.")
+    return problems
+
+
+def main() -> None:
+    if len(sys.argv) >= 3 and sys.argv[1] == "--check":
+        problems = gate(sys.argv[2], [])
+        print("commit gate: pass" if not problems else "commit gate: refused\n- " + "\n- ".join(problems))
+        sys.exit(1 if problems else 0)
+    command = (read_event().get("tool_input") or {}).get("command", "")
+    staged_by_command = False
+    for part in (p.strip() for p in SEPARATORS.split(command) if p.strip()):
+        if re.match(r"git\s+add\s+(-A|--all|\.)(\s|$)", part):
+            staged_by_command = True
+        if re.search(r"\bgit\b.*\scommit\b", part):
+            message, stage_all, cmd_problems = parse_commit(part)
+            problems = gate(message, cmd_problems, stage_all, staged_by_command)
+            if problems:
+                decide("deny", "Commit gate refused:\n- " + "\n- ".join(problems))
+
+
+if __name__ == "__main__":
+    main()
