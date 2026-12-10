@@ -53,13 +53,14 @@ class Repo:
         self.root = root
         self.stdout = ""
 
-    def hook(self, script: str, event: dict[str, Any], *args: str) -> dict[str, Any]:
+    def hook(self, script: str, event: dict[str, Any], *args: str, **extra_env: str) -> dict[str, Any]:
         env = {
             **os.environ,
             "CLAUDE_PROJECT_DIR": str(self.root),
             "PYTHONDONTWRITEBYTECODE": "1",
             "QA_BUILDER_PYTEST": f"{sys.executable} -m pytest",
             "QA_BUILDER_SKIP_TOOLS": "ruff,pyright",
+            **extra_env,
         }
         res = subprocess.run(
             [sys.executable, str(self.root / ".claude" / "hooks" / script), *args],
@@ -119,6 +120,32 @@ class Repo:
                 "agent_type": agent,
                 "last_assistant_message": message,
                 "stop_hook_active": active,
+            },
+        )
+
+    def handback(self, agent: str, message: str, agent_id: str = "agent-1") -> dict[str, Any]:
+        """A background subagent handing its report back through the SubagentHandback tool."""
+        return self.hook(
+            "record.py",
+            {
+                "hook_event_name": "PreToolUse",
+                "tool_name": "SubagentHandback",
+                "tool_input": {"message": message},
+                "agent_id": agent_id,
+                "agent_type": agent,
+            },
+        )
+
+    def handback_stop(self, agent: str, agent_id: str = "agent-1", text: str = "") -> dict[str, Any]:
+        """SubagentStop after a hand-back: the report is not in last_assistant_message."""
+        return self.hook(
+            "record.py",
+            {
+                "hook_event_name": "SubagentStop",
+                "agent_id": agent_id,
+                "agent_type": agent,
+                "last_assistant_message": text,
+                "stop_hook_active": False,
             },
         )
 

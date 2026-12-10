@@ -86,6 +86,35 @@ def test_stop_gate_blocks_a_credential_then_marks_blocked(repo: Repo) -> None:
     assert "status: blocked" in repo.read("docs/progress/tasks/P1-01.md")
 
 
+FAILING_RUFF = "#!/bin/sh\necho 'scratch/test_slug.py:4:6: F401 unresolved import'\nexit 1\n"
+
+
+def test_stop_gate_skips_lint_once_the_task_is_blocked(repo: Repo) -> None:
+    """A red test can't import the code it tests yet; a task blocked on purpose stops cleanly."""
+    repo.prompt("/implement-task P1-01")
+    repo.write(".venv/bin/ruff", FAILING_RUFF)
+    (repo.root / ".venv/bin/ruff").chmod(0o755)
+    repo.write("tests/test_calc.py", TEST)
+    lint_on = {"QA_BUILDER_SKIP_TOOLS": "pyright"}
+    out = repo.hook("stop_gate.py", {"hook_event_name": "Stop"}, **lint_on)
+    assert out["decision"] == "block" and "ruff" in out["reason"]
+    task = "docs/progress/tasks/P1-01.md"
+    repo.write(task, repo.read(task).replace("status: todo", "status: blocked"))
+    assert repo.hook("stop_gate.py", {"hook_event_name": "Stop", "stop_hook_active": True}, **lint_on) == {}
+
+
+def test_stop_gate_still_blocks_a_credential_in_a_blocked_task(repo: Repo) -> None:
+    repo.prompt("/implement-task P1-01")
+    task = "docs/progress/tasks/P1-01.md"
+    repo.write(task, repo.read(task).replace("status: todo", "status: blocked"))
+    repo.write("pkg/settings.py", f'KEY = "{FAKE_KEY}"\n')
+    assert repo.hook("stop_gate.py", {"hook_event_name": "Stop"})["decision"] == "block"
+    for _ in range(3):
+        out = repo.hook("stop_gate.py", {"hook_event_name": "Stop", "stop_hook_active": True})
+    assert "BLOCKED" in out["systemMessage"]
+    assert repo.read(task).count("BLOCKED by the stop gate") == 0
+
+
 def test_stop_gate_is_quiet_when_clean(repo: Repo) -> None:
     repo.write("tests/test_calc.py", TEST)
     assert repo.hook("stop_gate.py", {"hook_event_name": "Stop"}) == {}
