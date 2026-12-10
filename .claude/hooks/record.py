@@ -1,8 +1,12 @@
 #!/usr/bin/env python3
 """Records that the commit gate reads.
 
-SubagentStop: validate the subagent's JSON record against .claude/schemas/record.schema.json and
-store it with the hash of the current diff; for the test-writer, snapshot the tests it wrote.
+Subagent records: validate the subagent's JSON record against .claude/schemas/record.schema.json and
+store it with the hash of the current diff; for the test-writer, snapshot the tests it wrote. A
+subagent that runs in the background hands its report back through the SubagentHandback tool, so
+PreToolUse(SubagentHandback) reads `tool_input.message` and denies an invalid record (Claude Code
+asks the subagent to send it again). A subagent that returns text is read at SubagentStop from
+`last_assistant_message`.
 PostToolUse(Bash, `just verify`): store the script's own VERIFY-RESULT, so no model can claim a
 green run. PostToolUse fires only when the command succeeded.
 """
@@ -11,6 +15,7 @@ from __future__ import annotations
 
 import json
 import re
+from pathlib import Path
 from typing import Any
 
 from _lib import (
@@ -20,6 +25,7 @@ from _lib import (
     block,
     change_hash,
     changed_files,
+    decide,
     emit,
     is_test_path,
     now,
@@ -84,13 +90,51 @@ def consistency(record: dict[str, Any]) -> list[str]:
     return []
 
 
+def check(agent: str, text: str) -> tuple[Any, list[str]]:
+    schema = json.loads((KIT / "schemas" / "record.schema.json").read_text(encoding="utf-8"))
+    data = extract_json(text)
+    if data is None:
+        return None, ["no JSON object found"]
+    return data, validate(data, schema) or consistency(data)
+
+
+def store(agent: str, data: dict[str, Any]) -> None:
+    save_record(agent, data)
+    tid = active_task()
+    if agent == policy()["agents"]["test_writer"] and tid:
+        snapshot_tests(tid, [f for f in changed_files() if f.endswith(".py") and is_test_path(f)])
+
+
+def handback_marker(event: dict[str, Any]) -> Path:
+    return state_path("handbacks", event.get("agent_id") or "unknown")
+
+
+def on_handback(event: dict[str, Any]) -> None:
+    """PreToolUse(SubagentHandback): the report of a background subagent is the tool's `message`."""
+    agent = event.get("agent_type") or ""
+    if agent not in policy()["agents"]["recorded"]:
+        return
+    data, errors = check(agent, str((event.get("tool_input") or {}).get("message") or ""))
+    if errors:
+        decide(
+            "deny",
+            "Hand back only the JSON record that .claude/schemas/record.schema.json describes. Problems: "
+            + "; ".join(errors[:5]),
+        )
+    store(agent, data)
+    handback_marker(event).write_text(now())
+
+
 def on_subagent_stop(event: dict[str, Any]) -> None:
     agent = event.get("agent_type") or ""
     if agent not in policy()["agents"]["recorded"]:
         return
-    schema = json.loads((KIT / "schemas" / "record.schema.json").read_text(encoding="utf-8"))
-    data = extract_json(event.get("last_assistant_message") or "")
-    errors = ["no JSON object found"] if data is None else (validate(data, schema) or consistency(data))
+    text = event.get("last_assistant_message") or ""
+    marker = handback_marker(event)
+    if extract_json(text) is None and marker.exists():
+        marker.unlink()
+        return  # the record came through SubagentHandback and was stored there
+    data, errors = check(agent, text)
     if errors:
         if event.get("stop_hook_active"):
             emit(
@@ -102,10 +146,7 @@ def on_subagent_stop(event: dict[str, Any]) -> None:
             "Return only the JSON record that .claude/schemas/record.schema.json describes. Problems: "
             + "; ".join(errors[:5])
         )
-    save_record(agent, data)
-    tid = active_task()
-    if agent == policy()["agents"]["test_writer"] and tid:
-        snapshot_tests(tid, [f for f in changed_files() if f.endswith(".py") and is_test_path(f)])
+    store(agent, data)
 
 
 def on_verify(event: dict[str, Any]) -> None:
@@ -134,7 +175,10 @@ def on_verify(event: dict[str, Any]) -> None:
 
 if __name__ == "__main__":
     incoming = read_event()
-    if incoming.get("hook_event_name") == "PostToolUse":
-        on_verify(incoming)
-    else:
-        on_subagent_stop(incoming)
+    match incoming.get("hook_event_name"):
+        case "PostToolUse":
+            on_verify(incoming)
+        case "PreToolUse":
+            on_handback(incoming)
+        case _:
+            on_subagent_stop(incoming)
