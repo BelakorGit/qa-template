@@ -21,9 +21,9 @@ Exit gate: hook tests green and bad edits refused; a dry-run task passes every g
 
 | Task | Title | Depends on | Owner | Status |
 | --- | --- | --- | --- | --- |
-| [P0.0-01](tasks/P0.0-01.md) | Review and commit the builder kit by hand | – | person | todo |
-| [P0.0-02](tasks/P0.0-02.md) | Protect main on GitHub | P0.0-01 | person | todo |
-| [P0.0-03](tasks/P0.0-03.md) | Dry run of the task loop on a scratch branch | P0.0-02 | claude | todo |
+| [P0.0-01](tasks/P0.0-01.md) | Review and commit the builder kit by hand | – | person | done |
+| [P0.0-02](tasks/P0.0-02.md) | Protect main on GitHub | P0.0-01 | person | done |
+| [P0.0-03](tasks/P0.0-03.md) | Dry run of the task loop on a scratch branch | P0.0-02 | claude | done |
 
 ## Phase 0 · Foundation
 
