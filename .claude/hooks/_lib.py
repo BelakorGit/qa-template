@@ -12,6 +12,7 @@ import hashlib
 import json
 import os
 import re
+import stat
 import subprocess
 import sys
 import tempfile
@@ -147,10 +148,19 @@ SANDBOX_STANDINS = (
 )
 
 
+def is_standin(path: Path) -> bool:
+    """An empty regular file, or a character device such as the /dev/null the sandbox mounts."""
+    try:
+        st = path.lstat()
+    except OSError:
+        return False
+    return stat.S_ISCHR(st.st_mode) or (stat.S_ISREG(st.st_mode) and st.st_size == 0)
+
+
 def sandbox_standins() -> list[str]:
-    """Untracked, empty files at the repo root that carry a sandbox stand-in name."""
+    """Untracked paths at the repo root that carry a sandbox stand-in name and look like one."""
     untracked = git("ls-files", "--others", "--exclude-standard", "--", *SANDBOX_STANDINS).splitlines()
-    return [p for p in untracked if p in SANDBOX_STANDINS and (ROOT / p).is_file() and (ROOT / p).stat().st_size == 0]
+    return [p for p in untracked if p in SANDBOX_STANDINS and is_standin(ROOT / p)]
 
 
 def _on_worktree_index(fn: Callable[[dict[str, str], str], str]) -> str:
@@ -161,7 +171,12 @@ def _on_worktree_index(fn: Callable[[dict[str, str], str], str]) -> str:
         if base == "HEAD":
             git("read-tree", "HEAD", env=env)
         skip = [f":(exclude,literal){p}" for p in sandbox_standins()]
-        git("add", "-A", "--", ".", *skip, env=env)
+        res = subprocess.run(
+            ["git", "add", "-A", "--", ".", *skip], cwd=ROOT, capture_output=True, check=False, text=True, env=env
+        )
+        if res.returncode != 0:
+            # Without this, a failed add leaves the index at HEAD and every check sees "no changes".
+            raise RuntimeError(f"git add on the throwaway index failed: {res.stderr.strip()}")
         return fn(env, base)
 
 
