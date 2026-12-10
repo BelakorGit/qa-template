@@ -30,6 +30,7 @@ from _lib import (
     read_json,
     records,
     required_reviewers,
+    sandbox_standins,
     snapshot,
     test_signature,
     weakened,
@@ -103,8 +104,11 @@ def parse_commit(segment: str) -> tuple[str | None, bool, list[str]]:
 
 def unstaged_paths(stage_all: bool) -> list[str]:
     found = []
+    standins = set(sandbox_standins())
     for line in git("status", "--porcelain", "--untracked-files=all").splitlines():
         xy, path = line[:2], line[3:]
+        if xy == "??" and path in standins:
+            continue
         if xy == "??" or (xy[1] not in " ?" and not stage_all):
             found.append(path)
     return found

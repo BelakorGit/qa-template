@@ -129,6 +129,30 @@ def branch() -> str:
     return git("rev-parse", "--abbrev-ref", "HEAD").strip()
 
 
+# While one of Claude's sandboxed commands runs, the sandbox puts empty stand-ins over these names
+# at the repo root. They are not changes; counting them would make a sandboxed `just verify` tie its
+# result to a different diff than the hooks compute outside the sandbox, so the result is never kept.
+SANDBOX_STANDINS = (
+    ".bash_profile",
+    ".bashrc",
+    ".gitconfig",
+    ".gitmodules",
+    ".idea",
+    ".mcp.json",
+    ".profile",
+    ".ripgreprc",
+    ".vscode",
+    ".zprofile",
+    ".zshrc",
+)
+
+
+def sandbox_standins() -> list[str]:
+    """Untracked, empty files at the repo root that carry a sandbox stand-in name."""
+    untracked = git("ls-files", "--others", "--exclude-standard", "--", *SANDBOX_STANDINS).splitlines()
+    return [p for p in untracked if p in SANDBOX_STANDINS and (ROOT / p).is_file() and (ROOT / p).stat().st_size == 0]
+
+
 def _on_worktree_index(fn: Callable[[dict[str, str], str], str]) -> str:
     """Run fn(env, base) on a throwaway index holding HEAD plus every change, staged or not."""
     with tempfile.TemporaryDirectory() as tmp:
@@ -136,7 +160,8 @@ def _on_worktree_index(fn: Callable[[dict[str, str], str], str]) -> str:
         base = "HEAD" if has_head() else EMPTY_TREE
         if base == "HEAD":
             git("read-tree", "HEAD", env=env)
-        git("add", "-A", "--", ".", env=env)
+        skip = [f":(exclude,literal){p}" for p in sandbox_standins()]
+        git("add", "-A", "--", ".", *skip, env=env)
         return fn(env, base)
 
 

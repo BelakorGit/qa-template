@@ -113,3 +113,40 @@ def test_tests_that_never_failed_are_refused(repo: Repo) -> None:
     repo.write("docs/progress/LOG.md", "# Log\n- P1-01\n")
     git(repo.root, "add", "-A")
     assert "never shown failing" in reason(repo.gate(COMMIT))
+
+
+STANDINS = (".bashrc", ".mcp.json", ".vscode")
+
+
+def test_verify_run_inside_the_sandbox_still_counts(ready: Repo) -> None:
+    """The sandbox adds empty stand-ins while `just verify` runs; the record hook runs without them."""
+    ready.write("pkg/calc.py", "def add(a, b):\n    return b + a\n")
+    git(ready.root, "add", "-A")
+    for name in STANDINS:
+        ready.write(name, "")
+    ready.hook("checks.py", {}, "verify", "green")
+    for name in STANDINS:
+        (ready.root / name).unlink()
+    ready.hook(
+        "record.py",
+        {
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Bash",
+            "tool_input": {"command": "just verify"},
+            "tool_response": {"stdout": ready.stdout},
+        },
+    )
+    ready.subagent("code-reviewer", PASS)
+    ready.subagent("pattern-reviewer", PASS)
+    assert decision(ready.gate(COMMIT)) is None
+
+
+def test_empty_sandbox_standins_are_not_untracked_work(ready: Repo) -> None:
+    for name in STANDINS:
+        ready.write(name, "")
+    assert decision(ready.gate(COMMIT)) is None
+
+
+def test_a_real_file_with_a_standin_name_still_counts(ready: Repo) -> None:
+    ready.write(".mcp.json", '{"mcpServers": {}}\n')
+    assert "Stage every change" in reason(ready.gate(COMMIT))
