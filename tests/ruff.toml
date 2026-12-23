@@ -1,0 +1,10 @@
+# Stricter bans for test code (sections 8 and 22).
+extend = "../pyproject.toml"
+
+[lint]
+ignore = ["S101", "PLR2004"]   # asserts and literal status codes are normal in tests
+
+[lint.flake8-tidy-imports.banned-api]
+"time.sleep".msg = "Wait on state: expect() or qakit.eventually()."
+"httpx2".msg = "Call APIs through sut service objects."
+"boto3".msg = "Use qakit ports: message_bus, blob_store, secret_store."

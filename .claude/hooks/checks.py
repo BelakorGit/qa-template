@@ -240,9 +240,11 @@ def config() -> list[str]:
     for event, groups in settings.get("hooks", {}).items():
         for group in groups:
             for hook in group.get("hooks", []):
-                for arg in hook.get("args", []):
-                    if arg.endswith(".py") and not Path(arg.replace("${CLAUDE_PROJECT_DIR}", str(ROOT))).is_file():
-                        problems.append(f"settings.json {event}: missing hook script {arg}")
+                problems.extend(
+                    f"settings.json {event}: missing hook script {arg}"
+                    for arg in hook.get("args", [])
+                    if arg.endswith(".py") and not Path(arg.replace("${CLAUDE_PROJECT_DIR}", str(ROOT))).is_file()
+                )
     agents = policy()["agents"]
     for name in agents["recorded"]:
         path = KIT / "agents" / f"{name}.md"
