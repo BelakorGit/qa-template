@@ -115,6 +115,29 @@ def test_stop_gate_still_blocks_a_credential_in_a_blocked_task(repo: Repo) -> No
     assert repo.read(task).count("BLOCKED by the stop gate") == 0
 
 
+SUBAGENT = {"id": "a1", "type": "subagent", "status": "running", "agent_type": "verifier", "description": "x"}
+
+
+def test_stop_gate_waits_while_a_subagent_runs_in_the_background(repo: Repo) -> None:
+    """Claude ends its turn to wait for a background subagent; that pause is not the end of the work."""
+    repo.prompt("/implement-task P1-01")
+    repo.write(".venv/bin/ruff", FAILING_RUFF)
+    (repo.root / ".venv/bin/ruff").chmod(0o755)
+    repo.write("tests/test_calc.py", TEST)
+    lint_on = {"QA_BUILDER_SKIP_TOOLS": "pyright"}
+    waiting = {"hook_event_name": "Stop", "background_tasks": [SUBAGENT]}
+    assert repo.hook("stop_gate.py", waiting, **lint_on) == {}
+    shell = {"hook_event_name": "Stop", "background_tasks": [{"id": "s1", "type": "shell", "status": "running"}]}
+    assert repo.hook("stop_gate.py", shell, **lint_on)["decision"] == "block"
+    assert repo.hook("stop_gate.py", {"hook_event_name": "Stop"}, **lint_on)["decision"] == "block"
+
+
+def test_stop_gate_still_blocks_a_credential_while_a_subagent_runs(repo: Repo) -> None:
+    repo.write("pkg/settings.py", f'KEY = "{FAKE_KEY}"\n')
+    out = repo.hook("stop_gate.py", {"hook_event_name": "Stop", "background_tasks": [SUBAGENT]})
+    assert out["decision"] == "block" and "credentials" in out["reason"]
+
+
 def test_stop_gate_is_quiet_when_clean(repo: Repo) -> None:
     repo.write("tests/test_calc.py", TEST)
     assert repo.hook("stop_gate.py", {"hook_event_name": "Stop"}) == {}

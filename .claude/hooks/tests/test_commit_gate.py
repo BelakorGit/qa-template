@@ -2,6 +2,10 @@
 
 from __future__ import annotations
 
+import os
+import subprocess
+import sys
+
 import pytest
 from conftest import PASS, TEST, Repo, decision, git
 
@@ -150,3 +154,19 @@ def test_empty_sandbox_standins_are_not_untracked_work(ready: Repo) -> None:
 def test_a_real_file_with_a_standin_name_still_counts(ready: Repo) -> None:
     ready.write(".mcp.json", '{"mcpServers": {}}\n')
     assert "Stage every change" in reason(ready.gate(COMMIT))
+
+
+def test_check_without_a_message_prints_usage_instead_of_waiting(repo: Repo) -> None:
+    """`commit_gate.py --check` run by hand with no message used to wait for hook input on stdin."""
+    res = subprocess.run(
+        [sys.executable, str(repo.root / ".claude/hooks/commit_gate.py"), "--check"],
+        capture_output=True,
+        check=False,
+        text=True,
+        stdin=subprocess.DEVNULL,
+        cwd=repo.root,
+        env={**os.environ, "CLAUDE_PROJECT_DIR": str(repo.root)},
+        timeout=30,
+    )
+    assert res.returncode == 2
+    assert "usage" in (res.stdout + res.stderr).lower()

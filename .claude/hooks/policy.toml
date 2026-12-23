@@ -69,6 +69,20 @@ protected = [".claude/", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "doc
              ".github/", "docs/progress/tasks/", "pyproject.toml", ".git/"]
 write_commands = ['\bsed\b.*\s-i', '\bperl\b.*\s-\w*i', '\b(cp|mv|rm|rmdir|truncate|ln|chmod|chown|touch|install|dd|tee|unlink)\b',
                   '\bpython3?\b.*\s-c\b', '\bgit\s+(checkout|restore|rm|mv)\b']
+# Code run by an interpreter from the command line, a heredoc or stdin; it may not touch the
+# protected paths, and it may not mention a credential file. `sh -c` and shell heredocs are
+# checked as commands themselves.
+inline_code = ['\bpython(3(\.\d+)?)?\b[^|;&]*\s(-c\b|-(\s|$)|<<)', '\b(perl|ruby)\b[^|;&]*\s-[a-zA-Z]*[eE]\b',
+               '\b(node|deno|bun)\b[^|;&]*\s(-e|--eval|-p|--print)\b',
+               '(^|\s)(\S*/)?(ba|z|da|k)?sh\b[^|;&]*(\s-[a-zA-Z]*c\b|\s-(\s|$)|<<)']
+# A bare interpreter (no script file) runs the code a heredoc or a pipe feeds it.
+interpreters = '(\S*/)?(python(3(\.\d+)?)?|perl|ruby|node|deno|bun|(ba|z|da|k)?sh)'
+# Credential files no command may read. The sandbox enforces Read(./.env) but not the
+# Read(./.env.*) glob on Linux, so the guard names them. Checked on each word of a command.
+secret_files = ['(^|/)\.env(\.[\w*?\[\]-]+|\*)*$', '^secrets(/|$)']
+secret_files_allow = ['(^|/)\.env\.(example|sample|template)$']
+# The same files named inside interpreter code
+secret_text = '(?<![\w.-])\.env(\.(?!example\b|sample\b|template\b)[\w-]+)*(?![\w.-])|(?<![\w./-])secrets/'
 # What the read-only subagents may run
 readonly_allow = ['^git\s+(diff|log|show|status|blame|ls-files|rev-parse|grep)\b',
                   '^(ls|cat|head|tail|wc|grep|rg|find|tree|stat|file|sort|uniq|cut|diff|echo)\b',
