@@ -137,11 +137,8 @@ def on_subagent_stop(event: dict[str, Any]) -> None:
     data, errors = check(agent, text)
     if errors:
         if event.get("stop_hook_active"):
-            emit(
-                {
-                    "systemMessage": f"{agent} returned an invalid record again; nothing was stored: {'; '.join(errors[:3])}"
-                }
-            )
+            reasons = "; ".join(errors[:3])
+            emit({"systemMessage": f"{agent} returned an invalid record again; nothing was stored: {reasons}"})
         block(
             "Return only the JSON record that .claude/schemas/record.schema.json describes. Problems: "
             + "; ".join(errors[:5])
