@@ -1,9 +1,9 @@
-# Phase 0.0 seed. Phase 0 turns this into the uv workspace root from section 6.
+# uv workspace root (section 6). Members are globbed, so deleting a plugin folder needs no edit here.
 [project]
 name = "qa-template"
 version = "0.0.0"
 requires-python = ">=3.12"
-dependencies = []
+dependencies = ["qakit", "sut"]
 
 [dependency-groups]
 dev = ["pytest>=9.2"]          # phase 0 adds ruff, pyright, import-linter and the rest
@@ -12,6 +12,13 @@ dev = ["pytest>=9.2"]          # phase 0 adds ruff, pyright, import-linter and t
 package = false
 exclude-newer = "7 days"       # release cooldown, section 22
 required-version = ">=0.9.17"
+
+[tool.uv.workspace]
+members = ["packages/*", "plugins/*", "apps/*", "qa_pipeline"]
+
+[tool.uv.sources]
+qakit = { workspace = true }
+sut = { workspace = true }
 
 [tool.ruff]                    # phase 0 replaces this seed with the rule set from section 22
 line-length = 120

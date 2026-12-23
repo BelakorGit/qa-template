@@ -1,10 +1,17 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 
 [options]
 exclude-newer = "0001-01-01T00:00:00Z" # This has no effect and is included for backwards compatibility when using relative exclude-newer values.
 exclude-newer-span = "P7D"
+
+[manifest]
+members = [
+    "qa-template",
+    "qakit",
+    "sut",
+]
 
 [[package]]
 name = "colorama"
@@ -71,6 +78,10 @@ wheels = [
 name = "qa-template"
 version = "0.0.0"
 source = { virtual = "." }
+dependencies = [
+    { name = "qakit" },
+    { name = "sut" },
+]
 
 [package.dev-dependencies]
 dev = [
@@ -78,6 +89,20 @@ dev = [
 ]
 
 [package.metadata]
+requires-dist = [
+    { name = "qakit", editable = "packages/qakit" },
+    { name = "sut", editable = "packages/sut" },
+]
 
 [package.metadata.requires-dev]
 dev = [{ name = "pytest", specifier = ">=9.2" }]
+
+[[package]]
+name = "qakit"
+version = "0.0.0"
+source = { editable = "packages/qakit" }
+
+[[package]]
+name = "sut"
+version = "0.0.0"
+source = { editable = "packages/sut" }
