@@ -193,7 +193,16 @@ def gate(
     return problems
 
 
+USAGE = 'usage: python3 .claude/hooks/commit_gate.py --check "<commit message>"'
+
+
 def main() -> None:
+    if sys.argv[1:2] == ["--check"] and (len(sys.argv) < 3 or not sys.argv[2].strip()):
+        print(USAGE, file=sys.stderr)
+        sys.exit(2)
+    if len(sys.argv) == 1 and sys.stdin.isatty():
+        print(USAGE + "\n(With no arguments it is a hook and reads Claude Code's JSON from stdin.)", file=sys.stderr)
+        sys.exit(2)
     if len(sys.argv) >= 3 and sys.argv[1] == "--check":
         problems = gate(sys.argv[2], [])
         print("commit gate: pass" if not problems else "commit gate: refused\n- " + "\n- ".join(problems))

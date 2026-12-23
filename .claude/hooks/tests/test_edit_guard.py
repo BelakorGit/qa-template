@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import json
+from pathlib import Path
 
 from conftest import TEST, Repo, decision
 
@@ -142,3 +143,23 @@ def test_approval_records_the_plan(repo: Repo) -> None:
     approved(repo)
     record = json.loads((repo.root / ".claude/state/approvals/P1-01.json").read_text())
     assert record["task"] == "P1-01" and record["basis"]
+
+
+def scratch_write(repo: Repo, path: Path) -> dict[str, object]:
+    return repo.hook(
+        "edit_guard.py",
+        {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Write",
+            "tool_input": {"file_path": str(path), "content": "print('probe')\n"},
+        },
+    )
+
+
+def test_scratch_files_in_the_temp_folder_need_no_approval(repo: Repo) -> None:
+    """Before approval Claude may try things out in the temp folder, as Bash already could."""
+    repo.prompt("/implement-task P1-01")
+    outside = repo.root.parent / "scratch" / "probe.py"  # pytest's tmp_path, outside the repository
+    assert decision(scratch_write(repo, outside)) is None
+    assert decision(repo.edit("pkg/calc.py", CODE)) == "deny"  # the repository still waits
+    assert decision(scratch_write(repo, Path.home() / ".bashrc")) == "deny"

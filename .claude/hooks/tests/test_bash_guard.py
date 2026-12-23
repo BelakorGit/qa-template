@@ -29,6 +29,26 @@ from conftest import Repo, decision
         "sed -i 's/deny/allow/' .claude/hooks/policy.toml",
         "cp /tmp/x .github/workflows/claude-config.yml",
         "echo 'status: approved' >> docs/progress/tasks/P1-01.md",
+        # Interpreter code over several lines: the interpreter and the path sit on different lines.
+        "python3 - <<'EOF'\nfrom pathlib import Path\nPath('docs/progress/tasks/P1-01.md').write_text('x')\nEOF",
+        "python3 -c \"\nfrom pathlib import Path\nPath('docs/progress/tasks/P1-01.md').write_text('x')\n\"",
+        "uv run python - <<EOF\nopen('pyproject.toml', 'w').write('')\nEOF",
+        "node -e \"require('fs').writeFileSync('docs/progress/tasks/P1-01.md', 'x')\"",
+        # Credentials files: the sandbox can't enforce the Read(./.env.*) glob on Linux.
+        "cat .env",
+        "cat .env.local",
+        "grep TOKEN .env.production",
+        "head -5 config/.env",
+        "cat .env*",
+        "set -a && . ./.env.dev",
+        "git show HEAD:.env.local",
+        "uv run --env-file=.env.local pytest",
+        "python3 -c \"print(open('.env.local').read())\"",
+        "cat secrets/api_token",
+        # Code fed to an interpreter through a pipe or a shell heredoc
+        "echo \"open('justfile', 'w')\" | python3",
+        "printf 'rm -f CLAUDE.md' | sh",
+        "bash -s <<'EOF'\ncat .env.local\nEOF",
     ],
 )
 def test_refused(repo: Repo, command: str) -> None:
@@ -45,6 +65,14 @@ def test_refused(repo: Repo, command: str) -> None:
         "git add -A && git commit -m 'feat(x): y [P1-01]'",
         "rm -rf build/",
         "ls > /tmp/listing.txt",
+        "python3 .claude/hooks/checks.py reviewers",
+        "python3 - <<'EOF'\nprint('hello')\nEOF",
+        "cat > /tmp/probe.py <<'EOF'\nimport tomllib\nEOF",
+        "cat .env.example",
+        "git commit -m 'feat(config): read settings from .env [P0-04]'",
+        "cat packages/qakit/src/qakit/config/secrets.py",
+        "uv run python - <<'EOF'\nimport qakit, sut\nEOF",
+        "echo hello | sh",
     ],
 )
 def test_allowed(repo: Repo, command: str) -> None:
@@ -64,7 +92,17 @@ def test_allowed(repo: Repo, command: str) -> None:
         ("verifier", "gh run view 123 --log-failed", True),
         ("verifier", "uv run pytest tests", False),
         ("verifier", "git commit -m 'x [P1-01]'", False),
+        ("code-reviewer", "cat .env.local", False),
     ],
 )
 def test_read_only_agents(repo: Repo, agent: str, command: str, allowed: bool) -> None:
     assert (decision(repo.bash(command, agent)) is None) is allowed
+
+
+def test_a_refused_command_inside_quotes_says_why(repo: Repo) -> None:
+    """The guard still refuses a refused command inside a search pattern, but says how to search instead."""
+    out = repo.bash('grep -o \'"command":"git push origin main[^"]*"\' transcript.jsonl')
+    assert decision(out) == "deny"
+    assert "search pattern" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    plain = repo.bash("git push origin main")
+    assert "search pattern" not in plain["hookSpecificOutput"]["permissionDecisionReason"]

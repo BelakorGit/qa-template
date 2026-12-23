@@ -5,11 +5,14 @@ Reviewers never edit; the test-writer writes only tests; guardrail files and gre
 pyproject tables ask a person; nothing outside docs/progress changes before the active task's plan
 is approved; the main session can't edit the test-writer's tests; paths outside the task's files
 ask; section 8 bans are refused in test and SUT code; only a person's approval marks a plan approved.
+Scratch files in the temp folder, outside the repository, are left to Claude Code's own permissions,
+so Claude can try things out before a plan is approved, as Bash already could.
 """
 
 from __future__ import annotations
 
 import re
+import tempfile
 import tomllib
 from pathlib import Path
 from typing import Any
@@ -81,6 +84,15 @@ def task_file_rules(path: str, old: str | None, new: str | None) -> tuple[str, s
     return None
 
 
+def is_scratch(path: str) -> bool:
+    """An absolute path here lies outside the repository (rel() keeps those absolute)."""
+    if not Path(path).is_absolute():
+        return False
+    resolved = Path(path).resolve()
+    temps = {Path(tempfile.gettempdir()).resolve(), Path("/tmp").resolve()}
+    return any(resolved.is_relative_to(t) for t in temps)
+
+
 def check(event: dict[str, Any]) -> tuple[str, str] | None:
     tool = event.get("tool_name", "")
     tool_input = event.get("tool_input") or {}
@@ -102,6 +114,8 @@ def check(event: dict[str, Any]) -> tuple[str, str] | None:
             "deny",
             f"The test-writer writes only test files, and {path} is not one (policy.toml [paths] tests).",
         )
+    if is_scratch(path):
+        return None
     if is_progress(path):
         return task_file_rules(path, old, new)
     if matches(path, rules["paths"]["guardrails"]):
