@@ -8,3 +8,4 @@ One line per finished task, added in that task's own commit:
 - 2026-12-10 P0.0-03 Dry run of the task loop on a scratch branch: slugify through plan, red, green, review and gate
 - 2026-12-23 P0-01 uv workspace root and package skeletons: root is the §6 workspace, qakit and sut are empty uv_build packages, add/delete-a-plugin sync proven
 - 2026-12-23 P0-02 ruff and pyright with the section 22 rule sets: §22 ruff selection with narrow, reasoned hook ignores, tests/ruff.toml bans time.sleep (TID251), pyright strict on packages/ and plugins/, ruff 0.17.7 and pyright 1.1.414 as dev tools
+- 2026-12-24 P0-03 Architecture contracts: import-linter, deptry and the AST test: §22 layers contract (sut over qakit), deptry at the root and per member, AST rules that qakit imports no cloud, AI or load-testing SDK and names no plugin, import-linter 2.18 and deptry 0.25.1 as dev tools
