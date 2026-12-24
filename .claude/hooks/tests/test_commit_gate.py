@@ -50,7 +50,8 @@ def test_a_change_after_verify_needs_verify_and_review_again(ready: Repo) -> Non
     ready.write("pkg/calc.py", "def add(a, b):\n    return b + a\n")
     git(ready.root, "add", "-A")
     out = reason(ready.gate(COMMIT))
-    assert "No passing `just verify`" in out and "No code-reviewer record" in out
+    assert "No passing `just verify`" in out
+    assert "No code-reviewer record" in out
 
 
 def test_open_blocker_is_refused(ready: Repo) -> None:
@@ -170,3 +171,70 @@ def test_check_without_a_message_prints_usage_instead_of_waiting(repo: Repo) -> 
     )
     assert res.returncode == 2
     assert "usage" in (res.stdout + res.stderr).lower()
+
+
+def again(ready: Repo, test: str) -> dict[str, object]:
+    """The test-writer changes its test after green; verify and review run again, then commit."""
+    ready.write("tests/test_calc.py", test)
+    ready.subagent("test-writer", {**PASS, "tests": ["tests/test_calc.py::test_add"]})
+    ready.verify()
+    ready.subagent("code-reviewer", PASS)
+    ready.subagent("pattern-reviewer", PASS)
+    git(ready.root, "add", "-A")
+    return ready.gate(COMMIT)
+
+
+def test_a_test_strengthened_after_red_still_counts(ready: Repo) -> None:
+    """Red saw each of these assertions fail or run; one more assertion can't make the test pass early."""
+    assert decision(again(ready, TEST + "    assert add(0, 0) == 0\n")) is None
+
+
+def test_a_test_added_after_red_needs_its_own_red_run(ready: Repo) -> None:
+    extra = "\n\ndef test_add_zero():\n    from pkg.calc import add\n\n    assert add(0, 0) == 0\n"
+    out = again(ready, TEST + extra)
+    assert decision(out) == "deny"
+    assert "test_add_zero was added after the red run" in reason(out)
+
+
+def test_an_assertion_rewritten_after_red_needs_its_own_red_run(ready: Repo) -> None:
+    out = again(ready, TEST.replace("assert add(-1, 1) == 0", "assert add(-1, 1) >= 0"))
+    assert decision(out) == "deny"
+    assert "test_add lost or changed an assertion" in reason(out)
+
+
+def test_the_first_message_is_the_subject(ready: Repo) -> None:
+    out = ready.gate(COMMIT + ' -m "Co-Authored-By: Claude <noreply@anthropic.com>"')
+    assert decision(out) is None
+
+
+def test_a_message_over_several_lines(ready: Repo) -> None:
+    message = "feat(calc): add numbers [P1-01]\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
+    out = ready.gate(f'git commit -m "{message}"')
+    assert decision(out) is None
+
+
+ROW = "| [P1-01](tasks/P1-01.md) | Add numbers | - | claude | {} |\n"
+
+
+def test_a_done_task_needs_its_plan_row_done(ready: Repo) -> None:
+    task = "docs/progress/tasks/P1-01.md"
+    ready.write(task, ready.read(task).replace("status: todo", "status: done"))
+    ready.write("docs/progress/PLAN.md", ROW.format("todo"))
+    git(ready.root, "add", "-A")
+    out = ready.gate(COMMIT)
+    assert decision(out) == "deny"
+    assert "PLAN.md" in reason(out)
+    ready.write("docs/progress/PLAN.md", ROW.format("done"))
+    git(ready.root, "add", "-A")
+    assert decision(ready.gate(COMMIT)) is None
+
+
+def test_config_flags_a_plan_row_that_disagrees(repo: Repo) -> None:
+    task = "docs/progress/tasks/P1-01.md"
+    repo.write(task, repo.read(task).replace("status: todo", "status: done"))
+    repo.write("docs/progress/PLAN.md", ROW.format("todo"))
+    repo.hook("checks.py", {}, "config")
+    assert "PLAN.md says P1-01 is todo, but its task file says done" in repo.stdout
+    repo.write("docs/progress/PLAN.md", ROW.format("done"))
+    repo.hook("checks.py", {}, "config")
+    assert "PLAN.md says P1-01" not in repo.stdout

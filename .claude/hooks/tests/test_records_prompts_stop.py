@@ -29,13 +29,15 @@ def test_invalid_record_is_sent_back(repo: Repo) -> None:
         "message": "x",
     }
     out = repo.subagent("code-reviewer", {"verdict": "pass", "summary": "ok", "findings": [finding]})
-    assert out["decision"] == "block" and "verdict says pass" in out["reason"]
+    assert out["decision"] == "block"
+    assert "verdict says pass" in out["reason"]
 
 
 def test_valid_record_is_stored_with_the_diff(repo: Repo) -> None:
     assert repo.subagent("pattern-reviewer", PASS) == {}
     stored = list((repo.root / ".claude/state/records").glob("*/pattern-reviewer.json"))
-    assert len(stored) == 1 and json.loads(stored[0].read_text())["verdict"] == "pass"
+    assert len(stored) == 1
+    assert json.loads(stored[0].read_text())["verdict"] == "pass"
 
 
 def test_verify_result_counts_only_from_the_bare_recipe(repo: Repo) -> None:
@@ -72,7 +74,9 @@ def test_session_context_names_the_next_step(repo: Repo) -> None:
     repo.prompt("/implement-task P1-01")
     out = repo.hook("session_context.py", {"hook_event_name": "SessionStart", "source": "compact"})
     text = out["hookSpecificOutput"]["additionalContext"]
-    assert "Active task P1-01" in text and "approve P1-01" in text and "compacted" in text
+    assert "Active task P1-01" in text
+    assert "approve P1-01" in text
+    assert "compacted" in text
 
 
 def test_stop_gate_blocks_a_credential_then_marks_blocked(repo: Repo) -> None:
@@ -92,12 +96,15 @@ FAILING_RUFF = "#!/bin/sh\necho 'scratch/test_slug.py:4:6: F401 unresolved impor
 def test_stop_gate_skips_lint_once_the_task_is_blocked(repo: Repo) -> None:
     """A red test can't import the code it tests yet; a task blocked on purpose stops cleanly."""
     repo.prompt("/implement-task P1-01")
+    repo.plan()
+    repo.prompt("approve P1-01")
     repo.write(".venv/bin/ruff", FAILING_RUFF)
     (repo.root / ".venv/bin/ruff").chmod(0o755)
     repo.write("tests/test_calc.py", TEST)
     lint_on = {"QA_BUILDER_SKIP_TOOLS": "pyright"}
     out = repo.hook("stop_gate.py", {"hook_event_name": "Stop"}, **lint_on)
-    assert out["decision"] == "block" and "ruff" in out["reason"]
+    assert out["decision"] == "block"
+    assert "ruff" in out["reason"]
     task = "docs/progress/tasks/P1-01.md"
     repo.write(task, repo.read(task).replace("status: todo", "status: blocked"))
     assert repo.hook("stop_gate.py", {"hook_event_name": "Stop", "stop_hook_active": True}, **lint_on) == {}
@@ -121,6 +128,8 @@ SUBAGENT = {"id": "a1", "type": "subagent", "status": "running", "agent_type": "
 def test_stop_gate_waits_while_a_subagent_runs_in_the_background(repo: Repo) -> None:
     """Claude ends its turn to wait for a background subagent; that pause is not the end of the work."""
     repo.prompt("/implement-task P1-01")
+    repo.plan()
+    repo.prompt("approve P1-01")
     repo.write(".venv/bin/ruff", FAILING_RUFF)
     (repo.root / ".venv/bin/ruff").chmod(0o755)
     repo.write("tests/test_calc.py", TEST)
@@ -135,7 +144,29 @@ def test_stop_gate_waits_while_a_subagent_runs_in_the_background(repo: Repo) -> 
 def test_stop_gate_still_blocks_a_credential_while_a_subagent_runs(repo: Repo) -> None:
     repo.write("pkg/settings.py", f'KEY = "{FAKE_KEY}"\n')
     out = repo.hook("stop_gate.py", {"hook_event_name": "Stop", "background_tasks": [SUBAGENT]})
-    assert out["decision"] == "block" and "credentials" in out["reason"]
+    assert out["decision"] == "block"
+    assert "credentials" in out["reason"]
+
+
+def test_stop_gate_waits_while_the_plan_waits_for_a_person(repo: Repo) -> None:
+    """Before approval Claude may not change code, so lint failures can't be its to fix yet."""
+    repo.prompt("/implement-task P1-01")
+    repo.plan()
+    repo.write(".venv/bin/ruff", FAILING_RUFF)
+    (repo.root / ".venv/bin/ruff").chmod(0o755)
+    repo.write("tests/test_calc.py", TEST)
+    lint_on = {"QA_BUILDER_SKIP_TOOLS": "pyright"}
+    assert repo.hook("stop_gate.py", {"hook_event_name": "Stop"}, **lint_on) == {}
+    repo.prompt("approve P1-01")
+    assert repo.hook("stop_gate.py", {"hook_event_name": "Stop"}, **lint_on)["decision"] == "block"
+
+
+def test_stop_gate_still_blocks_a_credential_while_the_plan_waits(repo: Repo) -> None:
+    repo.prompt("/implement-task P1-01")
+    repo.write("pkg/settings.py", f'KEY = "{FAKE_KEY}"\n')
+    out = repo.hook("stop_gate.py", {"hook_event_name": "Stop"})
+    assert out["decision"] == "block"
+    assert "credentials" in out["reason"]
 
 
 def test_stop_gate_is_quiet_when_clean(repo: Repo) -> None:

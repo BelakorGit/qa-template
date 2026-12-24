@@ -33,9 +33,9 @@ Exit gate: `just check` green in CI; `qakit doctor` passes.
 
 | Task | Title | Depends on | Owner | Status |
 | --- | --- | --- | --- | --- |
-| [P0-01](tasks/P0-01.md) | uv workspace root and package skeletons | P0.0-03 | claude | todo |
-| [P0-02](tasks/P0-02.md) | ruff and pyright with the section 22 rule sets | P0-01 | claude | todo |
-| [P0-03](tasks/P0-03.md) | Architecture contracts: import-linter, deptry and the AST test | P0-02 | claude | todo |
+| [P0-01](tasks/P0-01.md) | uv workspace root and package skeletons | P0.0-03 | claude | done |
+| [P0-02](tasks/P0-02.md) | ruff and pyright with the section 22 rule sets | P0-01 | claude | done |
+| [P0-03](tasks/P0-03.md) | Architecture contracts: import-linter, deptry and the AST test | P0-02 | claude | done |
 | [P0-04](tasks/P0-04.md) | Typed settings with layered sources and secret references | P0-03 | claude | todo |
 | [P0-05](tasks/P0-05.md) | Logging with redaction and run context | P0-04 | claude | todo |
 | [P0-06](tasks/P0-06.md) | pytest plugin skeleton, markers and strict config | P0-05 | claude | todo |

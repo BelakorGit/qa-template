@@ -36,9 +36,11 @@ Work through these steps in order. Don't skip one, and change only the task's `f
 7. **Review.** Run /review. Fix every blocker and major, log minors under `## Log`, then run
    `just verify` and /review again, because records belong to the exact diff. If two review rounds
    still leave a blocker or major, set `status: blocked`, write what you tried under `## Log`, stop.
-8. **Commit.** Set `status: done` and add one line to docs/progress/LOG.md
-   (`- <date> $0 <title>: <summary>`). Then `git add -A` and
-   `git commit -m "<type>(<scope>): <summary> [$0]"`. The commit gate decides; if it refuses, fix
-   what it names and return to the step it points to.
+   A test a reviewer sends back goes to the test-writer. Extra assertions in a test the red run saw
+   still count; a new or rewritten test needs a red run of its own, so ask the person how first.
+8. **Commit.** Set `status: done` in the task file and in its row in docs/progress/PLAN.md, and add
+   one line to docs/progress/LOG.md (`- <date> $0 <title>: <summary>`). Then `git add -A` and
+   `git commit -m "<type>(<scope>): <summary> [$0]"`; a second `-m` adds a body or trailer. The
+   commit gate decides; if it refuses, fix what it names and return to the step it points to.
 9. **Report.** List the commands you ran and their results, each reviewer's verdict and the minors
    you logged. The person pushes `task/$0`, opens the pull request and merges it.

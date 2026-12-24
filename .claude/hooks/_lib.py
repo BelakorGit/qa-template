@@ -12,11 +12,13 @@ import hashlib
 import json
 import os
 import re
+import shlex
 import stat
 import subprocess
 import sys
 import tempfile
 import tomllib
+from collections import Counter
 from collections.abc import Callable, Iterable
 from functools import cache
 from pathlib import Path
@@ -103,8 +105,115 @@ def is_test_path(path: str) -> bool:
     return matches(path, policy()["paths"]["tests"])
 
 
+def is_test_file(path: str) -> bool:
+    """A test module or conftest under the test paths: what the test-writer's snapshot claims.
+
+    Helpers next to the tests (a rules module, test data) stay with whoever wrote them.
+    """
+    name = Path(path).name
+    named = name.startswith("test_") or name.endswith("_test.py") or name == "conftest.py"
+    return name.endswith(".py") and named and is_test_path(path)
+
+
 def is_progress(path: str) -> bool:
     return matches(path, policy()["paths"]["progress"])
+
+
+# --- shell commands ----------------------------------------------------------------------
+
+HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\2")
+
+Segment = tuple[str, str, str]
+
+
+# One pass of a character scanner; splitting it up would scatter the quote and heredoc state.
+def split_shell(command: str) -> tuple[list[Segment], list[tuple[int, int]]]:  # noqa: PLR0912, PLR0915
+    """Split at `&&`, `||`, `;`, `|`, `|&`, `&` and newlines outside quotes and heredoc bodies.
+
+    Returns each command as (head, body, separator): the head is its text with any quoted strings,
+    even ones that span lines; the body is the text of its heredocs; the separator is what ended it.
+    Also returns the spans of quoted text.
+    """
+    found: list[Segment] = []
+    spans: list[tuple[int, int]] = []
+    head: list[str] = []
+    body: list[str] = []
+    pending: list[tuple[str, bool]] = []
+    quote, start, i, n = "", 0, 0, len(command)
+
+    def flush(separator: str = "") -> None:
+        text = "".join(head).strip()
+        if text or body:
+            found.append((text, "".join(body), separator))
+        head.clear()
+        body.clear()
+
+    while i < n:
+        c = command[i]
+        if quote:
+            head.append(c)
+            if c == "\\" and quote == '"' and i + 1 < n:
+                head.append(command[i + 1])
+                i += 2
+                continue
+            if c == quote:
+                spans.append((start, i))
+                quote = ""
+            i += 1
+            continue
+        if c in "'\"":
+            quote, start = c, i
+            head.append(c)
+            i += 1
+            continue
+        if c == "\\" and i + 1 < n:
+            head.append(command[i : i + 2])
+            i += 2
+            continue
+        if command.startswith("<<<", i):
+            head.append("<<<")
+            i += 3
+            continue
+        if match := HEREDOC.match(command, i):
+            pending.append((match.group(3), match.group(1) == "-"))
+            head.append(match.group(0))
+            i = match.end()
+            continue
+        if c == "\n":
+            i += 1
+            for delimiter, strip_tabs in pending:
+                while i < n:
+                    j = command.find("\n", i)
+                    end = n if j == -1 else j
+                    line = command[i:end]
+                    i = n if j == -1 else j + 1
+                    if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                        break
+                    body.append(line + "\n")
+            pending.clear()
+            flush("\n")
+            continue
+        if command[i : i + 2] in ("&&", "||", "|&"):
+            flush(command[i : i + 2])
+            i += 2
+            continue
+        if c in ";|" or (c == "&" and command[i - 1 : i] not in (">", "<") and command[i + 1 : i + 2] != ">"):
+            flush(c)
+            i += 1
+            continue
+        head.append(c)
+        i += 1
+    if quote:
+        spans.append((start, n))
+    flush()
+    return found, spans
+
+
+def words(text: str) -> list[str]:
+    try:
+        return shlex.split(text, posix=True)
+    except ValueError:
+        return text.split()
 
 
 # --- git -----------------------------------------------------------------------------------
@@ -360,7 +469,7 @@ def _is_skip(node: ast.AST) -> bool:
 
 
 def test_signature(source: str) -> dict[str, dict[str, Any]]:
-    """Per test function: assertion count, skip or xfail markers and a formatting-blind hash."""
+    """Per test function: its assertions, skip or xfail markers and a formatting-blind hash."""
     try:
         tree = ast.parse(source)
     except SyntaxError:
@@ -375,6 +484,7 @@ def test_signature(source: str) -> dict[str, dict[str, Any]]:
                 inner = list(ast.walk(node))
                 found[prefix + node.name] = {
                     "asserts": sum(map(_is_assert, inner)),
+                    "assertions": sorted(ast.unparse(n) for n in inner if _is_assert(n)),
                     "skips": sum(map(_is_skip, inner)),
                     "hash": sha(ast.dump(node)),
                 }
@@ -382,7 +492,7 @@ def test_signature(source: str) -> dict[str, dict[str, Any]]:
     visit(tree.body)
     defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
     module_skips = sum(_is_skip(n) for stmt in tree.body if not isinstance(stmt, defs) for n in ast.walk(stmt))
-    found["<module>"] = {"asserts": 0, "skips": module_skips, "hash": ""}
+    found["<module>"] = {"asserts": 0, "assertions": [], "skips": module_skips, "hash": ""}
     return found
 
 
@@ -401,6 +511,36 @@ def weakened(old: dict[str, dict[str, Any]], new: dict[str, dict[str, Any]]) -> 
         if after["skips"] > before["skips"]:
             problems.append(f"{name} gained a skip or xfail")
     return problems
+
+
+def changed_since_red(red: dict[str, dict[str, Any]], files: dict[str, Any]) -> list[str]:
+    """What a red run never saw, comparing its tests with the snapshot's.
+
+    A test that kept every assertion it had in the red run still fails on the code before the
+    change, so more assertions are fine. A test added, removed, rewritten or newly skipped since
+    needs a red run of its own.
+    """
+    problems = []
+    for path in sorted(set(red) | set(files)):
+        before = red.get(path, {})
+        after = (files.get(path) or {}).get("functions", {})
+        problems.extend(f"{path}::{name} was added after the red run" for name in sorted(set(after) - set(before)))
+        problems.extend(f"{path}::{name} was removed after the red run" for name in sorted(set(before) - set(after)))
+        for name in sorted(set(before) & set(after)):
+            old, new = before[name], after[name]
+            if "assertions" not in old or Counter(old["assertions"]) - Counter(new.get("assertions", [])):
+                problems.append(f"{path}::{name} lost or changed an assertion it had in the red run")
+            if new.get("skips", 0) > old.get("skips", 0):
+                problems.append(f"{path}::{name} gained a skip or xfail after the red run")
+    return problems
+
+
+def plan_status(tid: str) -> str | None:
+    """The status column of the task's row in docs/progress/PLAN.md, if it has one."""
+    plan = ROOT / "docs" / "progress" / "PLAN.md"
+    text = plan.read_text(encoding="utf-8") if plan.exists() else ""
+    row = re.search(rf"^\|\s*\[{re.escape(tid)}\]\([^)]*\)\s*\|.*\|\s*(\w+)\s*\|\s*$", text, re.MULTILINE)
+    return row.group(1) if row else None
 
 
 def ast_hash(source: str) -> str:
