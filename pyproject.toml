@@ -7,10 +7,12 @@ dependencies = ["qakit", "sut"]
 
 [dependency-groups]
 dev = [
+    "deptry>=0.25.1",
+    "import-linter>=2.18",
     "pyright[nodejs]>=1.1.414",
     "pytest>=9.2",
     "ruff>=0.17.7",
-]                              # later phase 0 tasks add import-linter, deptry and the rest
+]                              # later phase 0 tasks add the rest
 
 [tool.uv]
 package = false
@@ -57,3 +59,24 @@ pythonVersion = "3.12"
 typeCheckingMode = "basic"     # tests/ and framework_tests/
 strict = ["packages", "plugins"]
 include = ["packages", "plugins", "tests", "framework_tests"]
+
+# Layers inside the monorepo, section 22: sut may import qakit, never the other way round.
+[tool.importlinter]
+root_packages = ["qakit", "sut"]
+
+[[tool.importlinter.contracts]]
+name = "SUT model sits on the kernel, never below it"
+type = "layers"
+layers = ["sut", "qakit"]
+
+# Missing and unused dependencies, section 22. This table is for `deptry .` at the root, which covers
+# framework_tests/; each workspace member declares its own dependencies and is checked in its own folder.
+[tool.deptry]
+# The members, and the builder kit: standard library only, its scripts import each other by path.
+extend_exclude = ["\\.claude", "packages", "plugins", "apps", "qa_pipeline"]
+
+[tool.deptry.per_rule_ignores]
+# The root lists the core packages to install them, not to import them (section 6).
+DEP002 = ["qakit", "sut"]
+# framework_tests/ is test code, so it runs from the dev group.
+DEP004 = ["pytest"]
