@@ -1,0 +1,7 @@
+# Authoring and debugging: everything except load and DAST (blueprint section 7).
+allow_destructive = true
+
+# Placeholder address of the demo app. Point it at your own app.
+[apps.shop]
+base_url = "http://localhost:8000"
+api_url = "http://localhost:8000/api"

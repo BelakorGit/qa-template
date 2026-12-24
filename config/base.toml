@@ -1,0 +1,7 @@
+# Settings shared by every environment (blueprint section 7). envs/<env>.toml is merged over this file,
+# and .env, QAKIT__ variables and command-line options beat both.
+#
+# - No secrets here: an account's password is a reference, such as "secret://shop-admin-password".
+# - Don't set env here. It picks the file in envs/, so it comes from an option, QAKIT__ENV or .env.
+# - Write app and account names in lower case, [apps.shop] and not [apps.Shop]: variables such as
+#   QAKIT__APPS__SHOP__BASE_URL only reach lower-case names.

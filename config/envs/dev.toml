@@ -1,0 +1,2 @@
+# Dev and PR previews: functional, contract, accessibility and visual tests (blueprint section 7).
+# The allow_* flags stay at their default, false. Add [apps.<name>] with base_url and api_url before use.
