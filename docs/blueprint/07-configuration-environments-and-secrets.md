@@ -35,11 +35,11 @@ class Settings(BaseSettings):
     @classmethod
     def settings_customise_sources(cls, settings_cls, init_settings, env_settings,
                                    dotenv_settings, file_secret_settings):
-        env = os.environ.get("QAKIT__ENV", "local")
+        explicit = (init_settings, env_settings, dotenv_settings)
+        env = selected_env(*explicit) or "local"      # the first of these that sets env picks the file
         toml = TomlConfigSettingsSource(
             settings_cls, toml_file=["config/base.toml", f"config/envs/{env}.toml"], deep_merge=True)
-        return (init_settings, env_settings, dotenv_settings,
-                *plugin_secret_sources(settings_cls), toml)     # first = highest priority
+        return (*explicit, *plugin_secret_sources(settings_cls), toml)     # first = highest priority
 ```
 
 **Two ways to get a secret.** Flat values a plugin needs at start-up load in bulk through the pydantic-settings cloud sources. Account passwords and API keys are `secret://name` references that the `SecretStore` port resolves on first use, so a run fetches only the secrets its tests touch, from whichever cloud is installed, or from the environment when none is.
@@ -55,6 +55,7 @@ class Settings(BaseSettings):
 
 **Rules**
 
+- The environment comes from an option, the process environment or `.env`, never from TOML or a secret store: those load after the environment file is chosen, so a run would get another environment's flags. Setting it there stops the session with `QAKIT__ENV` named.
 - Every secret is a `SecretStr` or `SecretRef`. A structlog processor and the Allure attachment filter mask them, plus `Authorization`, `Cookie`, `Set-Cookie` and API-key headers.
 - `qakit config show` prints every effective value with the source it came from, secrets masked.
 - No secret ever lives in TOML or Git. Gitleaks runs in prek and CI.
