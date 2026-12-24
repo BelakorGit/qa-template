@@ -1,0 +1,5 @@
+# Release confidence: everything, including load, DAST and resilience (blueprint section 7).
+# Add [apps.<name>] with base_url and api_url before use.
+allow_destructive = true
+allow_load = true
+allow_dast = true
