@@ -18,6 +18,7 @@ from _lib import (
     ast_hash,
     change_hash,
     changed_files,
+    changed_since_red,
     decide,
     file_at,
     git,
@@ -25,6 +26,7 @@ from _lib import (
     is_approved,
     is_test_path,
     load_task,
+    plan_status,
     policy,
     read_event,
     read_json,
@@ -32,11 +34,11 @@ from _lib import (
     required_reviewers,
     sandbox_standins,
     snapshot,
+    split_shell,
     test_signature,
     weakened,
 )
 
-SEPARATORS = re.compile(r"\s*(?:&&|\|\||;|\n)\s*")
 NEEDS_MESSAGE = (
     "-F",
     "--file",
@@ -52,7 +54,10 @@ NEEDS_MESSAGE = (
 
 
 def parse_commit(segment: str) -> tuple[str | None, bool, list[str]]:
-    """Read one `git commit ...` command: (message, stages tracked changes, problems)."""
+    """Read one `git commit ...` command: (message, stages tracked changes, problems).
+
+    The first -m is the subject the gate checks; later ones are body paragraphs, as git joins them.
+    """
     try:
         argv = shlex.split(segment)
     except ValueError:
@@ -69,18 +74,19 @@ def parse_commit(segment: str) -> tuple[str | None, bool, list[str]]:
             False,
             ["Run `git commit` directly, without git options before `commit`."],
         )
-    args, message, stage_all, problems = argv[2:], None, False, []
+    args, parts, stage_all, problems = argv[2:], [], False, []
     i = 0
     while i < len(args):
         arg = args[i]
         if arg in ("-m", "--message"):
-            message = args[i + 1] if i + 1 < len(args) else None
+            if i + 1 < len(args):
+                parts.append(args[i + 1])
             i += 2
             continue
         if arg.startswith("--message="):
-            message = arg.split("=", 1)[1]
+            parts.append(arg.split("=", 1)[1])
         elif arg.startswith("-m") and len(arg) > 2:
-            message = arg[2:]
+            parts.append(arg[2:])
         elif arg == "--all":
             stage_all = True
         elif arg == "--no-verify":
@@ -99,6 +105,7 @@ def parse_commit(segment: str) -> tuple[str | None, bool, list[str]]:
                 i += 2
                 continue
         i += 1
+    message = "\n\n".join(parts) if parts else None  # git joins -m values as paragraphs
     return message, stage_all, problems
 
 
@@ -140,6 +147,9 @@ def gate(
         problems.append(
             "Stage every change first (`git add -A`): one task, one commit. Not staged: " + ", ".join(missing[:5])
         )
+    status = str((load_task(tid) or {}).get("status", "")).strip()
+    if (row := plan_status(tid)) and (row == "done") != (status == "done"):
+        problems.append(f"docs/progress/PLAN.md says {tid} is {row}, but its task file says {status}; make them agree.")
     files = changed_files()
     if not files:
         return problems  # bookkeeping only, such as marking a task BLOCKED
@@ -169,10 +179,17 @@ def gate(
     if snap:
         red = read_json(STATE / "red" / f"{tid}.json") or {}
         if red.get("snapshot") != snap.get("id"):
-            problems.append(
-                "The test-writer's tests were never shown failing before the code existed; "
-                "run `just verify red` right after the test-writer."
-            )
+            if not red.get("tests"):
+                problems.append(
+                    "The test-writer's tests were never shown failing before the code existed; "
+                    "run `just verify red` right after the test-writer."
+                )
+            elif unseen := changed_since_red(red["tests"], snap.get("files", {})):
+                problems.append(
+                    "Tests changed after the red run in ways it never saw: "
+                    + "; ".join(unseen[:5])
+                    + ". A new or rewritten test must be shown failing before the code exists; ask the person how."
+                )
         for path, info in snap.get("files", {}).items():
             full = ROOT / path
             if not full.exists():
@@ -209,7 +226,7 @@ def main() -> None:
         sys.exit(1 if problems else 0)
     command = (read_event().get("tool_input") or {}).get("command", "")
     staged_by_command = False
-    for part in (p.strip() for p in SEPARATORS.split(command) if p.strip()):
+    for part in (head for head, _body, _sep in split_shell(command)[0]):
         if re.match(r"git\s+add\s+(-A|--all|\.)(\s|$)", part):
             staged_by_command = True
         if re.search(r"\bgit\b.*\scommit\b", part):

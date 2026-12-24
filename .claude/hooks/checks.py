@@ -39,6 +39,7 @@ from _lib import (
     is_test_path,
     next_ready,
     parse_front_matter,
+    plan_status,
     policy,
     required_reviewers,
     snapshot,
@@ -229,6 +230,9 @@ def lint_tasks() -> list[str]:
             problems.append(f"{tid}: unknown dependencies {missing}")
         if "## Acceptance checks" not in task["body"]:
             problems.append(f"{tid}: no Acceptance checks section")
+        row = plan_status(tid)
+        if row and (row == "done") != (task.get("status") == "done"):
+            problems.append(f"PLAN.md says {tid} is {row}, but its task file says {task.get('status')}")
     plan = ROOT / "docs" / "progress" / "PLAN.md"
     text = plan.read_text(encoding="utf-8") if plan.exists() else ""
     return problems + [f"PLAN.md doesn't list {tid}" for tid in ids if tid not in text]

@@ -142,7 +142,8 @@ def test_section_8_bans_in_tests(repo: Repo) -> None:
 def test_approval_records_the_plan(repo: Repo) -> None:
     approved(repo)
     record = json.loads((repo.root / ".claude/state/approvals/P1-01.json").read_text())
-    assert record["task"] == "P1-01" and record["basis"]
+    assert record["task"] == "P1-01"
+    assert record["basis"]
 
 
 def scratch_write(repo: Repo, path: Path) -> dict[str, object]:

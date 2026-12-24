@@ -49,8 +49,7 @@ select = ["E", "F", "W", "I", "UP", "B", "SIM", "PT", "S", "TID", "PL", "RUF", "
 ".claude/hooks/edit_guard.py" = ["S108"]
 # Test code outside tests/: asserts and literal values are normal, and the tests drive the CLI tools.
 "framework_tests/**" = ["S101", "PLR2004", "S603", "S607"]
-# Builder-kit tests; the composite asserts are split in a separate kit change.
-".claude/hooks/tests/**" = ["S101", "PLR2004", "S603", "S607", "PT018"]
+".claude/hooks/tests/**" = ["S101", "PLR2004", "S603", "S607"]
 
 [tool.pyright]
 venvPath = "."                 # resolve imports from the project's .venv, not the system Python

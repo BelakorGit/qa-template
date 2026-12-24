@@ -27,7 +27,7 @@ from _lib import (
     changed_files,
     decide,
     emit,
-    is_test_path,
+    is_test_file,
     now,
     policy,
     read_event,
@@ -102,7 +102,7 @@ def store(agent: str, data: dict[str, Any]) -> None:
     save_record(agent, data)
     tid = active_task()
     if agent == policy()["agents"]["test_writer"] and tid:
-        snapshot_tests(tid, [f for f in changed_files() if f.endswith(".py") and is_test_path(f)])
+        snapshot_tests(tid, [f for f in changed_files() if is_test_file(f)])
 
 
 def handback_marker(event: dict[str, Any]) -> Path:
@@ -165,7 +165,9 @@ def on_verify(event: dict[str, Any]) -> None:
         tid = result.get("task")
         snap = snapshot(tid) if tid else None
         if snap and result.get("snapshot") == snap.get("id"):
-            write_json(state_path("red", f"{tid}.json"), {**result, "at": now()})
+            # The tests red saw, so the commit gate can tell an extra assertion from a new test later.
+            tests = {path: info["functions"] for path, info in snap["files"].items()}
+            write_json(state_path("red", f"{tid}.json"), {**result, "tests": tests, "at": now()})
     else:
         save_record("verify-run", result, diff)
 

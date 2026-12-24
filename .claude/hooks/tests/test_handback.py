@@ -16,7 +16,8 @@ FINDING = {"severity": "major", "file": "a.py", "line": 1, "rule": "§8", "messa
 def test_a_handed_back_record_is_stored(repo: Repo) -> None:
     assert repo.handback("pattern-reviewer", json.dumps(PASS)) == {}
     stored = list((repo.root / ".claude/state/records").glob("*/pattern-reviewer.json"))
-    assert len(stored) == 1 and json.loads(stored[0].read_text())["verdict"] == "pass"
+    assert len(stored) == 1
+    assert json.loads(stored[0].read_text())["verdict"] == "pass"
 
 
 def test_a_fenced_record_with_prose_around_it_is_accepted(repo: Repo) -> None:
@@ -50,7 +51,8 @@ def test_subagent_stop_after_a_hand_back_is_quiet(repo: Repo) -> None:
 def test_subagent_stop_without_any_record_still_blocks(repo: Repo) -> None:
     repo.handback("verifier", json.dumps(PASS), agent_id="v1")
     out = repo.handback_stop("verifier", agent_id="v2")
-    assert out["decision"] == "block" and "no JSON object found" in out["reason"]
+    assert out["decision"] == "block"
+    assert "no JSON object found" in out["reason"]
 
 
 def test_red_passes_when_the_test_writer_hands_back(repo: Repo) -> None:
@@ -65,3 +67,17 @@ def test_red_passes_when_the_test_writer_hands_back(repo: Repo) -> None:
     assert (repo.root / ".claude/state/snapshots/P1-01.json").exists()
     repo.verify("red")
     assert (repo.root / ".claude/state/red/P1-01.json").exists()
+
+
+def test_the_snapshot_claims_only_test_files(repo: Repo) -> None:
+    """A helper the main session writes next to the tests stays its own to edit."""
+    repo.prompt("/implement-task P1-01")
+    repo.plan()
+    repo.prompt("approve P1-01")
+    repo.write("tests/rules.py", "LIMIT = 3\n")
+    repo.write("tests/test_calc.py", TEST)
+    assert repo.handback("test-writer", json.dumps(PASS), agent_id="tw") == {}
+    snap = json.loads((repo.root / ".claude/state/snapshots/P1-01.json").read_text())
+    assert sorted(snap["files"]) == ["tests/test_calc.py"]
+    assert decision(repo.edit("tests/rules.py", "LIMIT = 4\n")) is None
+    assert decision(repo.edit("tests/test_calc.py", TEST + "# more\n")) == "deny"

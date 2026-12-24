@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Stop: before Claude finishes, changed Python passes the fast checks and no added line holds a
 credential. After [stop] max_blocks blocks in a row, the active task is marked BLOCKED instead of looping.
-A task already marked blocked has stopped on purpose, and a turn that ends while a subagent works in
-the background is a pause, not the end of the work: in both, only the credential scan applies."""
+A task already marked blocked has stopped on purpose; a turn that ends while a subagent works in the
+background, or while the plan waits for a person's approval, is a pause, not the end of the work. In
+all three, only the credential scan applies."""
 
 from __future__ import annotations
 
@@ -15,6 +16,7 @@ from _lib import (
     changed_files,
     emit,
     find_secrets,
+    is_approved,
     load_task,
     now,
     policy,
@@ -50,7 +52,9 @@ def main() -> None:
     task = load_task(tid) if (tid := active_task()) else None
     blocked = bool(task) and str(task.get("status", "")).strip() == "blocked"
     waiting = any(t.get("type") == "subagent" for t in event.get("background_tasks") or [])
-    problems = [] if blocked or waiting else static(changed_files())
+    # Before a person approves the plan, the edit guard refuses code edits: nothing to fix yet.
+    unapproved = bool(task) and not blocked and not is_approved(tid or "")
+    problems = [] if blocked or waiting or unapproved else static(changed_files())
     if hits := find_secrets(added_text(), generic=False):
         problems.append(f"Added lines look like credentials ({', '.join(hits)}); remove them.")
     if not problems:

@@ -49,6 +49,11 @@ from conftest import Repo, decision
         "echo \"open('justfile', 'w')\" | python3",
         "printf 'rm -f CLAUDE.md' | sh",
         "bash -s <<'EOF'\ncat .env.local\nEOF",
+        # A refused command inside a shell heredoc, and file changes that skip Edit and Write
+        "bash <<'EOF'\ngit reset --hard\nEOF",
+        "tee docs/progress/tasks/P1-01.md <<'EOF'\nstatus: approved\nEOF",
+        "git apply /tmp/change.patch",
+        "patch -p1 < /tmp/change.patch",
     ],
 )
 def test_refused(repo: Repo, command: str) -> None:
@@ -73,6 +78,10 @@ def test_refused(repo: Repo, command: str) -> None:
         "cat packages/qakit/src/qakit/config/secrets.py",
         "uv run python - <<'EOF'\nimport qakit, sut\nEOF",
         "echo hello | sh",
+        # A heredoc that is only data: notes may name refused commands and guarded files
+        "cat > /tmp/notes.md <<'EOF'\nRun uv add to install the tools in pyproject.toml.\nEOF",
+        "cat > /tmp/notes.md <<'EOF'\nNever run git reset --hard or git push origin main.\nEOF",
+        "uv run pytest -k patch",
     ],
 )
 def test_allowed(repo: Repo, command: str) -> None:

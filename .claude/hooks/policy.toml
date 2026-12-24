@@ -94,6 +94,14 @@ readonly_forbid = '''(\s-delete\b|\s-exec(dir)?\b|\s-fprint|(?<![<>&\d])>{1,2}|\
 
 # Refused for everyone, in every permission mode: a hook's deny always holds.
 [[bash.deny]]
+regex = '(^|[\s;&|(])git\s+apply\b'
+why = "Make changes with Edit or Write, so each one is checked: git apply writes files past the guards."
+
+[[bash.deny]]
+regex = '(^|[;&|(\n]\s*)patch\s'
+why = "Make changes with Edit or Write, so each one is checked: patch writes files past the guards."
+
+[[bash.deny]]
 regex = '\bgit\s+push\b.*(\s--force(-with-lease)?\b|\s-f\b|\s\+\S)'
 why = "No force push."
 
