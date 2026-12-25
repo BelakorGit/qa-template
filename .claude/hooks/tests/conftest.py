@@ -107,6 +107,18 @@ class Repo:
             event["agent_type"] = agent
         return self.hook("edit_guard.py", event)
 
+    def edited(self, path: str, agent: str = "") -> dict[str, Any]:
+        """PostToolUse after a Write went through: record.py notes who changed a test file."""
+        event: dict[str, Any] = {
+            "hook_event_name": "PostToolUse",
+            "tool_name": "Write",
+            "tool_input": {"file_path": str(self.root / path)},
+            "tool_response": {},
+        }
+        if agent:
+            event["agent_type"] = agent
+        return self.hook("record.py", event)
+
     def plan(self, text: str = "Change pkg/calc.py only; tests/test_calc.py proves it.") -> None:
         path = "docs/progress/tasks/P1-01.md"
         self.write(path, self.read(path).replace(PLACEHOLDER, text))

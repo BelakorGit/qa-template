@@ -53,18 +53,25 @@ def new_text(tool: str, tool_input: dict[str, Any], old: str | None) -> str | No
     return None
 
 
-def green_tables_changed(old: str | None, new: str) -> list[str]:
+def green_tables_changed(path: str, old: str | None, new: str) -> list[str]:
+    """The tables that define green and that this edit of a pyproject.toml changes.
+
+    The root's file has several; one further down has only its pytest table, which pytest would
+    prefer to the root's for the tests under it (ADR 0024).
+    """
+    rules = policy()["paths"]
+    tables = rules["green_tables"] if path == "pyproject.toml" else rules["nested_green_tables"]
     try:
         before, after = tomllib.loads(old or ""), tomllib.loads(new)
     except tomllib.TOMLDecodeError:
-        return ["(pyproject.toml would no longer parse)"]
+        return [f"({path} would no longer parse)"]
 
     def table(doc: dict[str, Any], dotted: str) -> Any:
         for key in dotted.split("."):
             doc = doc.get(key, {}) if isinstance(doc, dict) else {}
         return doc
 
-    return [t for t in policy()["paths"]["green_tables"] if table(before, t) != table(after, t)]
+    return [t for t in tables if table(before, t) != table(after, t)]
 
 
 def task_file_rules(path: str, old: str | None, new: str | None) -> tuple[str, str] | None:
@@ -123,10 +130,10 @@ def check(event: dict[str, Any]) -> tuple[str, str] | None:
             "ask",
             f"{path} is a guardrail file: it defines how work is checked. A person approves this edit.",
         )
-    if path == "pyproject.toml" and new is not None and (tables := green_tables_changed(old, new)):
+    if Path(path).name == "pyproject.toml" and new is not None and (tables := green_tables_changed(path, old, new)):
         return (
             "ask",
-            f"This edit changes {', '.join(tables)} in pyproject.toml, which define green. A person approves it.",
+            f"This edit changes {', '.join(tables)} in {path}, which define green. A person approves it.",
         )
 
     tid = active_task()

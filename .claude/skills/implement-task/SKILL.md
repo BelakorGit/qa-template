@@ -3,9 +3,12 @@ name: implement-task
 description: Run one task from docs/progress/tasks end to end - plan, a person's approval, failing tests first, code, verify, review, commit gate. Use when the person types /implement-task <id>.
 argument-hint: <task id, e.g. P1-03>
 disable-model-invocation: true
-allowed-tools: Bash(cat *) Bash(echo *) Bash(git status *)
+allowed-tools: Bash(cat *) Bash(echo *) Bash(git status *) Bash(python3 .claude/hooks/checks.py *)
 ---
 # Implement $0
+
+Where the work starts (this fetches origin, so a task file merged on GitHub isn't read from an old main):
+!`python3 .claude/hooks/checks.py base || echo "STOP: give the person the command above and wait. Don't update main yourself."`
 
 The task file:
 !`cat docs/progress/tasks/$0.md || echo "There is no task $0: stop and tell the person."`
@@ -15,7 +18,8 @@ Repository state:
 
 Work through these steps in order. Don't skip one, and change only the task's `files`.
 
-1. **Load.** Read the task file above, then only the blueprint sections in its `sections`
+1. **Load.** If the check at the top printed STOP, give the person its command and stop there.
+   Otherwise read the task file above, then only the blueprint sections in its `sections`
    (docs/blueprint/NN-*.md; for a long section, Grep for the subsection it names). If a task in
    `depends` isn't `done`, stop and tell the person. Work on the branch `task/$0`
    (`git switch -c task/$0`, or `git switch task/$0` if it exists).
@@ -30,7 +34,9 @@ Work through these steps in order. Don't skip one, and change only the task's `f
    `just verify red`: every new test must fail before the code exists. A test that already passes,
    or is broken rather than red, goes back to the test-writer with the verifier's output.
 5. **Code.** Write the code and the docs the task names until its tests pass. Never edit the
-   test-writer's tests; if one is wrong, send it back to the test-writer with the reason.
+   test-writer's tests; if one is wrong, send it back to the test-writer with the reason. A change
+   your plan allows in an existing test file, made with Edit or Write, stays yours: the
+   test-writer's snapshot leaves that file out, and the commit gate still compares it with HEAD.
 6. **Verify.** Spawn the **verifier** to run `just verify`: static checks, then the task's tests
    three times in random order. Fix what fails.
 7. **Review.** Run /review. Fix every blocker and major, log minors under `## Log`, then run

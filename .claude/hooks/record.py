@@ -9,6 +9,8 @@ asks the subagent to send it again). A subagent that returns text is read at Sub
 `last_assistant_message`.
 PostToolUse(Bash, `just verify`): store the script's own VERIFY-RESULT, so no model can claim a
 green run. PostToolUse fires only when the command succeeded.
+PostToolUse(Edit|Write|MultiEdit): note who changed a test file, so the test-writer's snapshot can
+leave out an existing test that only the main session changed.
 """
 
 from __future__ import annotations
@@ -21,22 +23,28 @@ from typing import Any
 from _lib import (
     KIT,
     SERIOUS,
+    STATE,
     active_task,
     block,
     change_hash,
     changed_files,
     decide,
     emit,
+    file_at,
     is_test_file,
     now,
     policy,
     read_event,
+    read_json,
+    rel,
     save_record,
     snapshot,
     snapshot_tests,
     state_path,
     write_json,
 )
+
+EDIT_TOOLS = {"Edit", "Write", "MultiEdit"}
 
 TYPES = {"object": dict, "array": list, "string": str, "integer": int}
 VERIFY_COMMAND = re.compile(r"just\s+verify(\s+(green|red))?")
@@ -98,11 +106,34 @@ def check(agent: str, text: str) -> tuple[Any, list[str]]:
     return data, validate(data, schema) or consistency(data)
 
 
+def editors(tid: str) -> dict[str, list[str]]:
+    return read_json(STATE / "editors" / f"{tid}.json", {}) or {}
+
+
+def main_session_only(tid: str, path: str) -> bool:
+    """An existing test file that only the main session changed, with Edit or Write: a change the plan
+    allowed, such as one argument in a test that starts pytest. The commit gate still checks it
+    against HEAD for lost assertions, removed tests and new skips. A new test file, or one changed
+    any other way, stays the test-writer's and must be shown failing first."""
+    return editors(tid).get(path) == ["main"] and file_at("HEAD", path) is not None
+
+
 def store(agent: str, data: dict[str, Any]) -> None:
     save_record(agent, data)
     tid = active_task()
     if agent == policy()["agents"]["test_writer"] and tid:
-        snapshot_tests(tid, [f for f in changed_files() if is_test_file(f)])
+        snapshot_tests(tid, [f for f in changed_files() if is_test_file(f) and not main_session_only(tid, f)])
+
+
+def on_edit(event: dict[str, Any]) -> None:
+    """PostToolUse(Edit|Write|MultiEdit): remember who changed a test file of the active task."""
+    tid = active_task()
+    path = rel((event.get("tool_input") or {}).get("file_path") or "")
+    if not tid or Path(path).is_absolute() or not is_test_file(path):
+        return
+    found = editors(tid)
+    found[path] = sorted({*found.get(path, []), event.get("agent_type") or "main"})
+    write_json(state_path("editors", f"{tid}.json"), found)
 
 
 def handback_marker(event: dict[str, Any]) -> Path:
@@ -175,6 +206,8 @@ def on_verify(event: dict[str, Any]) -> None:
 if __name__ == "__main__":
     incoming = read_event()
     match incoming.get("hook_event_name"):
+        case "PostToolUse" if incoming.get("tool_name") in EDIT_TOOLS:
+            on_edit(incoming)
         case "PostToolUse":
             on_verify(incoming)
         case "PreToolUse":

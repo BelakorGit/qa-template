@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import json
 
-from conftest import PASS, TEST, Repo, decision
+from conftest import PASS, TEST, Repo, decision, git
 
 FINDING = {"severity": "major", "file": "a.py", "line": 1, "rule": "§8", "message": "x"}
 
@@ -81,3 +81,34 @@ def test_the_snapshot_claims_only_test_files(repo: Repo) -> None:
     assert sorted(snap["files"]) == ["tests/test_calc.py"]
     assert decision(repo.edit("tests/rules.py", "LIMIT = 4\n")) is None
     assert decision(repo.edit("tests/test_calc.py", TEST + "# more\n")) == "deny"
+
+
+def test_the_snapshot_keeps_new_tests_and_tests_the_test_writer_touched(repo: Repo) -> None:
+    """Only an existing test that the main session alone changed with Edit or Write stays out."""
+    for name in ("test_old", "test_both"):
+        repo.write(f"tests/{name}.py", f"def {name}():\n    assert True\n")
+    git(repo.root, "add", "-A")
+    git(repo.root, "commit", "-qm", "existing tests")
+    repo.prompt("/implement-task P1-01")
+    repo.plan()
+    repo.prompt("approve P1-01")
+    for name in ("test_old", "test_both"):  # the main session changes both existing tests
+        repo.write(f"tests/{name}.py", f"def {name}():\n    assert True, 'main'\n")
+        repo.edited(f"tests/{name}.py")
+    repo.write("tests/test_both.py", "def test_both():\n    assert True, 'test-writer'\n")
+    repo.edited("tests/test_both.py", agent="test-writer")
+    repo.write("tests/test_new.py", "def test_new():\n    assert False\n")  # new, even if the main session wrote it
+    repo.edited("tests/test_new.py")
+    repo.write("tests/test_shell.py", "def test_shell():\n    assert False\n")  # new, through a shell command
+    repo.write("tests/test_calc.py", TEST)
+    repo.edited("tests/test_calc.py", agent="test-writer")
+    assert repo.handback("test-writer", json.dumps(PASS), agent_id="tw") == {}
+    snap = json.loads((repo.root / ".claude/state/snapshots/P1-01.json").read_text())
+    assert sorted(snap["files"]) == [
+        "tests/test_both.py",
+        "tests/test_calc.py",
+        "tests/test_new.py",
+        "tests/test_shell.py",
+    ]
+    assert decision(repo.edit("tests/test_old.py", "def test_old():\n    assert True, 'again'\n")) is None
+    assert decision(repo.edit("tests/test_both.py", "def test_both():\n    assert True\n")) == "deny"

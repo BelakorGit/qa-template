@@ -38,7 +38,8 @@
     ],
     "PostToolUse": [
       { "matcher": "Edit|Write|MultiEdit",
-        "hooks": [{ "type": "command", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/format_after_edit.py"], "timeout": 30 }] },
+        "hooks": [{ "type": "command", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/format_after_edit.py"], "timeout": 30 },
+                  { "type": "command", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/record.py"], "timeout": 30 }] },
       { "matcher": "Bash",
         "hooks": [{ "type": "command", "if": "Bash(just verify*)", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/record.py"], "timeout": 30 }] }
     ],

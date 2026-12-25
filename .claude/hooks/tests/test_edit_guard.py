@@ -91,6 +91,20 @@ def test_green_tables_in_pyproject_ask(repo: Repo) -> None:
     )
 
 
+def test_pytest_configuration_files_ask(repo: Repo) -> None:
+    """pytest reads the configuration file nearest the tests, so each one defines green (ADR 0024)."""
+    approved(repo)
+    for path in ("framework_tests/pytest.ini", "tests/api/pytest.ini", "tests/.pytest.ini", "tox.ini", "pkg/setup.cfg"):
+        assert decision(repo.edit(path, "[pytest]\naddopts = -p no:qakit\n")) == "ask", path
+    assert decision(repo.edit("tests/api/pytest.ini", "[pytest]\n", agent="test-writer")) == "ask"
+    # A pyproject.toml below the root defines green only through its pytest table.
+    repo.write("pkg/pyproject.toml", '[project]\nname = "pkg"\ndependencies = []\n')
+    assert decision(repo.edit("pkg/pyproject.toml", '[project]\nname = "pkg"\ndependencies = ["httpx"]\n')) is None
+    nested = '[project]\nname = "pkg"\ndependencies = []\n\n[tool.pytest]\naddopts = ["-p", "no:qakit"]\n'
+    assert decision(repo.edit("pkg/pyproject.toml", nested)) == "ask"
+    assert decision(repo.edit("tests/pyproject.toml", "[tool.pytest]\nstrict = false\n")) == "ask"
+
+
 def test_reviewers_never_edit(repo: Repo) -> None:
     approved(repo)
     assert decision(repo.edit("pkg/calc.py", CODE, agent="code-reviewer")) == "deny"
