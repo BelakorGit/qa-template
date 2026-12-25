@@ -88,6 +88,8 @@ def test_a_seeded_boto3_import_fails_the_framework_tests_and_names_the_file(tmp_
             "-q",
             "-p",
             "no:cacheprovider",
+            "-p",
+            "no:qakit",
         ],
         cwd=tmp_path,
         capture_output=True,

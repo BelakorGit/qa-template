@@ -26,6 +26,26 @@ members = ["packages/*", "plugins/*", "apps/*", "qa_pipeline"]
 qakit = { workspace = true }
 sut = { workspace = true }
 
+# Section 14. The options of a tool that isn't installed yet arrive with the tool.
+[tool.pytest]
+minversion = "9.0"
+required_plugins = ["qakit"]   # without it no marker policy applies, and a production run would run every test
+strict = true                  # strict config, markers, parametrization IDs and xfail
+testpaths = ["tests"]
+addopts = ["-ra", "--import-mode=importlib"]
+markers = [
+    "smoke: minimal critical-path checks",
+    "regression: full functional coverage",
+    "prod_safe: read-only, safe against production",
+    "destructive: changes shared state; needs allow_destructive",
+    "quarantine(ticket): known flaky, excluded from gating lanes",
+    "requires(port): needs a capability provided by a plugin",
+    "owner(team): owning team",
+    "tms(case_id): manual test case this test automates",
+    "issue(bug_id): known defect linked to this test",
+    "feature(flag): runs only when the feature flag is on",
+]                              # test-type markers are registered by the qakit plugin
+
 # Static checks, section 22. Test code gets stricter bans in tests/ruff.toml.
 [tool.ruff]
 line-length = 120

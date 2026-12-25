@@ -465,6 +465,7 @@ source = { editable = "packages/qakit" }
 dependencies = [
     { name = "pydantic" },
     { name = "pydantic-settings" },
+    { name = "pytest" },
     { name = "structlog" },
 ]
 
@@ -472,6 +473,7 @@ dependencies = [
 requires-dist = [
     { name = "pydantic", specifier = ">=2.14.4" },
     { name = "pydantic-settings", specifier = ">=2.16.4" },
+    { name = "pytest", specifier = ">=9.2" },
     { name = "structlog", specifier = ">=26.1.0" },
 ]
 
