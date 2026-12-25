@@ -31,6 +31,10 @@ def redact(value: object) -> object:
 
     Containers are copied and masked inside. An object of any other type becomes its masked repr(), so that
     nothing downstream can print a part of it that was never checked.
+
+    Text is masked line by line: after a sensitive name, the rest of that line becomes `***`. In indented JSON or
+    HAR text the records below a line such as `"cookies": [` stay readable, so parse such content and pass the
+    parsed data instead.
     """
     match value:
         case None | bool() | int() | float():
