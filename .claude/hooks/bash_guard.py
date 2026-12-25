@@ -10,10 +10,12 @@ A heredoc that is only data, such as notes written to a scratch file, isn't read
 
 from __future__ import annotations
 
+import os
 import re
+from pathlib import Path
 from typing import Any
 
-from _lib import Segment, branch, decide, policy, read_event, split_shell, words
+from _lib import Segment, branch, decide, policy, read_event, rel, split_shell, words
 
 SEPARATORS = re.compile(r"\s*(?:&&|\|\||;|\|&?|\n)\s*")
 SHELL = re.compile(r"^(?:\S*/)?(?:ba|z|da|k)?sh$")
@@ -90,12 +92,24 @@ def inner_shell_code(head: str, body: str) -> list[str]:
     return []
 
 
+def protected_target(target: str) -> bool:
+    """A file a redirect would write that is protected: inside a protected folder, or a file with a
+    protected name anywhere in the repository, such as a pytest.ini next to some tests (ADR 0024)."""
+    path = rel(os.path.expandvars(os.path.expanduser(target)))
+    if Path(path).is_absolute():
+        return False  # outside the repository, such as a scratch file in the temp folder
+    name = path.rsplit("/", 1)[-1]
+    return any(
+        path == p.rstrip("/") or path.startswith(p) or ("/" not in p and name == p)
+        for p in policy()["bash"]["protected"]
+    )
+
+
 def protected_write(command: str, depth: int = 0) -> bool:
     rules = policy()["bash"]
     protected = rules["protected"]
-    for target in redirect_targets(command):
-        if any(target == p.rstrip("/") or target.startswith(p) for p in protected):
-            return True
+    if any(protected_target(target) for target in redirect_targets(command)):
+        return True
     parsed = split_shell(command)[0]
     for seg in segments("\n".join(head for head, _, _ in parsed)):  # heredoc data isn't a command
         if any(re.search(rx, seg) for rx in rules["write_commands"]) and any(p in seg for p in protected):
@@ -164,7 +178,7 @@ def check(event: dict[str, Any]) -> tuple[str, str] | None:
             quoted = text == command and in_quotes(spans, match.start())
             return "deny", rule["why"] + (QUOTED_HINT if quoted else "")
     for target in redirect_targets(command):
-        if any(target == p.rstrip("/") or target.startswith(p) for p in rules["protected"]):
+        if protected_target(target):
             return "deny", (
                 f"Shell writes to {target} are refused. Edit it with Edit or Write, so the change "
                 "is checked and a person approves it."

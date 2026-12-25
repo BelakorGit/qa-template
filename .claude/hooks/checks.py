@@ -3,11 +3,13 @@
 
   fast              ruff and pyright on changed Python files (just check-fast)
   full              the same on every tracked Python file (part of just check)
-  verify [green]    fast, then the task's tests three times in random order (just verify)
+  verify [green]    fast, then the task's tests three times in random order, one pytest run per
+                    pytest configuration (just verify)
   verify red        the test-writer's new tests must all fail before the code exists
   config            lint the builder kit: settings, agents, skills, rules, policy and task files
   reviewers         the reviewers the current diff needs, one per line
   next [phase]      tasks whose dependencies are done
+  base              fetch origin; refuse a local main behind origin/main, or a branch without it
 
 verify prints a final `VERIFY-RESULT {json}` line; record.py stores it after a successful run.
 """
@@ -23,6 +25,7 @@ import shutil
 import subprocess
 import sys
 import tempfile
+import tomllib
 import xml.etree.ElementTree as ET
 from pathlib import Path
 from typing import Any
@@ -33,6 +36,7 @@ from _lib import (
     TASK_ID,
     active_task,
     all_tasks,
+    branch,
     change_hash,
     changed_files,
     git,
@@ -118,6 +122,40 @@ def task_tests(tid: str | None) -> list[str]:
     return sorted(t for t in tests if (ROOT / t).is_file())
 
 
+def has_pytest_config(folder: Path) -> bool:
+    """Whether pytest would take its configuration from a file in this folder."""
+    if (folder / "pytest.ini").is_file() or (folder / ".pytest.ini").is_file():
+        return True
+    pyproject = folder / "pyproject.toml"
+    try:
+        if pyproject.is_file() and "pytest" in tomllib.loads(pyproject.read_text(encoding="utf-8")).get("tool", {}):
+            return True
+    except tomllib.TOMLDecodeError:
+        pass
+    for name, section in (("tox.ini", "pytest"), ("setup.cfg", "tool:pytest")):
+        cfg = folder / name
+        if cfg.is_file() and re.search(rf"^\[{re.escape(section)}\]", cfg.read_text(encoding="utf-8"), re.MULTILINE):
+            return True
+    return False
+
+
+def config_groups(tests: list[str]) -> list[tuple[str, list[str]]]:
+    """The tests grouped by the pytest configuration nearest each, as (folder, tests).
+
+    One pytest run reads a single configuration, the one nearest the folder its paths share. Tests
+    under framework_tests/, which has its own pytest.ini (ADR 0024), and tests under tests/ would
+    otherwise run together with the root's configuration and the qakit plugin on.
+    """
+    groups: dict[str, list[str]] = {}
+    for test in tests:
+        folder = (ROOT / test).parent
+        while folder != ROOT and folder.is_relative_to(ROOT) and not has_pytest_config(folder):
+            folder = folder.parent
+        key = folder.relative_to(ROOT).as_posix() if folder.is_relative_to(ROOT) and folder != ROOT else ""
+        groups.setdefault(key, []).append(test)
+    return sorted(groups.items())
+
+
 def verify(mode: str) -> int:
     tid = active_task()
     result: dict[str, Any] = {
@@ -131,19 +169,21 @@ def verify(mode: str) -> int:
         if not snap or not snap.get("files"):
             print("No test-writer snapshot for the active task: run the test-writer first.")
             return emit_result({**result, "status": "fail"})
+        found: dict[str, tuple[str, str]] = {}
+        silent: list[str] = []
         with tempfile.TemporaryDirectory() as tmp:
-            junit = Path(tmp) / "red.xml"
-            cmd = [
-                *pytest_cmd(),
-                *sorted(snap["files"]),
-                "-q",
-                "-p",
-                "no:cacheprovider",
-                f"--junitxml={junit}",
-            ]
-            res = run(cmd)
-            found = outcomes(junit)
-        print(res.stdout[-3000:])
+            for k, (folder, group) in enumerate(config_groups(sorted(snap["files"]))):
+                junit = Path(tmp) / f"red-{k}.xml"
+                cmd = [*pytest_cmd(), *group, "-q", "-p", "no:cacheprovider", f"--junitxml={junit}"]
+                res = run(cmd)
+                print(res.stdout[-3000:] or res.stderr[-1000:])
+                result["runs"].append({"cmd": " ".join(cmd), "exit": res.returncode})
+                got = outcomes(junit)
+                silent += [] if got else group  # pytest stopped before any test, such as on a bad setting
+                prefix = f"{folder}/" if folder else ""  # each run names its tests from its own root folder
+                found |= {prefix + name: outcome for name, outcome in got.items()}
+        if silent:
+            print("No test results came back for these files, so they never ran: " + ", ".join(silent))
         passed = [n for n, (s, _) in found.items() if s == "passed"]
         broken = [
             n
@@ -154,14 +194,13 @@ def verify(mode: str) -> int:
             print("These tests already pass, so they prove nothing yet: " + ", ".join(passed))
         if broken:
             print("These tests are broken rather than red: " + ", ".join(broken))
-        ok = bool(found) and not passed and not broken
+        ok = bool(found) and not passed and not broken and not silent
         return emit_result(
             {
                 **result,
                 "status": "pass" if ok else "fail",
                 "snapshot": snap["id"],
                 "failed": sorted(set(found) - set(passed)),
-                "runs": [{"cmd": " ".join(cmd), "exit": res.returncode}],
             }
         )
     problems = static(changed_files())
@@ -169,24 +208,30 @@ def verify(mode: str) -> int:
         print("\n".join(problems))
         return emit_result({**result, "status": "fail", "static": "fail"})
     tests = task_tests(tid)
+    groups = config_groups(tests)
     xdist, randomly = (has_module("xdist"), has_module("pytest_randomly")) if tests else (False, False)
+    failed = False
     for _ in range(3 if tests else 0):
         seed = random.randrange(1, 1_000_000)
-        cmd = [
-            *pytest_cmd(),
-            *tests,
-            "-q",
-            "-p",
-            "no:cacheprovider",
-            *(["-n", "auto"] if xdist else []),
-            *([f"--randomly-seed={seed}"] if randomly else []),
-        ]
-        res = run(cmd)
-        result["runs"].append({"cmd": " ".join(cmd), "exit": res.returncode, "seed": seed})
-        out = res.stdout.strip()
-        print(out.splitlines()[-1] if out else res.stderr.strip()[-500:])
-        if res.returncode:
-            print(res.stdout[-3000:])
+        for _folder, group in groups:
+            cmd = [
+                *pytest_cmd(),
+                *group,
+                "-q",
+                "-p",
+                "no:cacheprovider",
+                *(["-n", "auto"] if xdist else []),
+                *([f"--randomly-seed={seed}"] if randomly else []),
+            ]
+            res = run(cmd)
+            result["runs"].append({"cmd": " ".join(cmd), "exit": res.returncode, "seed": seed})
+            out = res.stdout.strip()
+            print(out.splitlines()[-1] if out else res.stderr.strip()[-500:])
+            if res.returncode:
+                print(res.stdout[-3000:])
+                failed = True
+                break
+        if failed:
             break
     if not tests:
         print("No tests belong to this change; static checks only.")
@@ -289,6 +334,55 @@ def config() -> list[str]:
     return problems + lint_tasks()
 
 
+def base() -> list[str]:
+    """Where new work would start: local main behind origin/main, or a branch without origin/main.
+
+    A task read from an old main misses what was merged since (P0-06 began from one). Claude can't
+    update main itself when the update touches guardrail files the sandbox keeps read-only, so the
+    commands go to the person.
+    """
+    if "origin" not in git("remote").split():
+        print("No origin remote, so there is nothing to compare with.")
+        return []
+    env = {**os.environ, "GIT_TERMINAL_PROMPT": "0"}
+    try:
+        res = subprocess.run(
+            ["git", "fetch", "--quiet", "origin", "main"],
+            cwd=ROOT,
+            capture_output=True,
+            check=False,
+            text=True,
+            env=env,
+            timeout=60,
+        )
+        note = res.stderr.strip() if res.returncode else ""
+    except subprocess.TimeoutExpired:
+        note = "no answer within 60 s"
+    if note:
+        print(f"Couldn't fetch origin ({note[:200]}), so this compares with the last fetch.")
+    upstream = git("rev-parse", "--verify", "--quiet", "origin/main").strip()
+    if not upstream:
+        return []  # nothing pushed yet
+    problems = []
+    behind = git("rev-list", "--count", "main..origin/main").strip()
+    if git("rev-parse", "--verify", "--quiet", "main").strip() and behind not in ("", "0"):
+        problems.append(f"Local main is {behind} commit(s) behind origin/main, so its task files may be out of date.")
+    current = branch()
+    if run(["git", "merge-base", "--is-ancestor", "origin/main", "HEAD"]).returncode:
+        problems.append(f"The current branch, {current}, doesn't contain origin/main.")
+    if problems:
+        steps = "git switch main && git pull --ff-only"
+        if current not in ("main", "HEAD", ""):
+            steps += f" && git switch {current} && git merge --ff-only main"
+        problems.append(
+            "Stop and ask the person to run this in a normal terminal, outside Claude Code, because the "
+            f"update may change guardrail files the sandbox keeps read-only: {steps}"
+        )
+        if git("status", "--porcelain", "--untracked-files=no").strip():
+            problems.append("This branch has uncommitted changes: decide with the person whether to update first.")
+    return problems
+
+
 def main(argv: list[str]) -> int:
     command = argv[1] if len(argv) > 1 else ""
     if command == "verify":
@@ -310,6 +404,7 @@ def main(argv: list[str]) -> int:
         "fast": lambda: static(changed_files()),
         "full": lambda: static(git("ls-files", "*.py").split()),
         "config": config,
+        "base": base,
     }
     if command not in checks:
         print(__doc__)

@@ -238,3 +238,41 @@ def test_config_flags_a_plan_row_that_disagrees(repo: Repo) -> None:
     repo.write("docs/progress/PLAN.md", ROW.format("done"))
     repo.hook("checks.py", {}, "config")
     assert "PLAN.md says P1-01" not in repo.stdout
+
+
+OLD_TEST = "def test_old():\n    assert 1 + 1 == 2\n"
+
+
+def test_an_existing_test_the_main_session_changed_stays_out_of_the_snapshot(repo: Repo) -> None:
+    """P0-06: after the red run Claude changed one argument in an existing test, as its plan allowed.
+    When a reviewer then sent a test back, that change had to come out before each hand-back, or
+    the gate would have counted the whole file as the test-writer's new tests."""
+    repo.write("tests/test_old.py", OLD_TEST)
+    git(repo.root, "add", "-A")
+    git(repo.root, "commit", "-qm", "an existing test")
+    repo.prompt("/implement-task P1-01")
+    repo.plan()
+    repo.prompt("approve P1-01")
+    repo.write("tests/test_calc.py", TEST)
+    repo.subagent("test-writer", {**PASS, "tests": ["tests/test_calc.py::test_add"]})
+    repo.verify("red")
+    repo.write("pkg/calc.py", "def add(a, b):\n    return a + b\n")
+    changed = OLD_TEST.replace("== 2\n", "== 2, 'still two'\n")
+    assert decision(repo.edit("tests/test_old.py", changed)) is None
+    repo.write("tests/test_old.py", changed)
+    repo.edited("tests/test_old.py")
+    # A reviewer sends the test back, and the test-writer only adds an assertion.
+    repo.write("tests/test_calc.py", TEST + "    assert add(0, 0) == 0\n")
+    repo.edited("tests/test_calc.py", agent="test-writer")
+    repo.subagent("test-writer", {**PASS, "tests": ["tests/test_calc.py::test_add"]})
+    repo.verify()
+    repo.subagent("code-reviewer", PASS)
+    repo.subagent("pattern-reviewer", PASS)
+    repo.write("docs/progress/LOG.md", "# Log\n- P1-01 add numbers\n")
+    git(repo.root, "add", "-A")
+    assert decision(repo.gate(COMMIT)) is None, reason(repo.gate(COMMIT))
+    # The change is still the main session's to edit, and the gate still compares it with HEAD.
+    assert decision(repo.edit("tests/test_old.py", OLD_TEST.replace("assert", "pass  #"))) is None
+    repo.write("tests/test_old.py", "def test_old():\n    pass\n")
+    git(repo.root, "add", "-A")
+    assert "lost assertions" in reason(repo.gate(COMMIT))

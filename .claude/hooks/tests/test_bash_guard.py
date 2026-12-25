@@ -54,6 +54,12 @@ from conftest import Repo, decision
         "tee docs/progress/tasks/P1-01.md <<'EOF'\nstatus: approved\nEOF",
         "git apply /tmp/change.patch",
         "patch -p1 < /tmp/change.patch",
+        # pytest configuration files anywhere in the repository define green (ADR 0024)
+        "cat > framework_tests/pytest.ini <<'EOF'\n[pytest]\naddopts = -p no:qakit\nEOF",
+        "echo '[pytest]' > tests/api/pytest.ini",
+        "cd tests && printf '[pytest]\\n' >> pytest.ini",
+        "rm framework_tests/pytest.ini",
+        "echo '[tool.pytest]' >> packages/sut/pyproject.toml",
     ],
 )
 def test_refused(repo: Repo, command: str) -> None:
@@ -82,6 +88,10 @@ def test_refused(repo: Repo, command: str) -> None:
         "cat > /tmp/notes.md <<'EOF'\nRun uv add to install the tools in pyproject.toml.\nEOF",
         "cat > /tmp/notes.md <<'EOF'\nNever run git reset --hard or git push origin main.\nEOF",
         "uv run pytest -k patch",
+        # Reading a pytest configuration file, or writing one to a scratch folder outside the repository
+        "cat framework_tests/pytest.ini",
+        "cat > /tmp/proto/pytest.ini <<'EOF'\n[pytest]\nEOF",
+        "uv run pytest framework_tests -q > /tmp/run.log",
     ],
 )
 def test_allowed(repo: Repo, command: str) -> None:

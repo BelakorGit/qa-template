@@ -3,11 +3,17 @@
 # every edit (edit_guard asks, CODEOWNERS reviews) and each change ships with a test.
 
 [paths]
+# pytest takes its settings from the configuration file nearest the tests, so a pytest.ini, tox.ini
+# or setup.cfg anywhere defines green for the tests under it (ADR 0024).
 guardrails = [".claude/**", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "docs/blueprint/**",
-              ".github/**", "**/ruff.toml", "pyrightconfig.json", ".pre-commit-config.yaml", "prek.toml"]
+              ".github/**", "**/ruff.toml", "pyrightconfig.json", ".pre-commit-config.yaml", "prek.toml",
+              "**/pytest.ini", "**/.pytest.ini", "**/tox.ini", "**/setup.cfg"]
 # pyproject.toml tables that define green; an edit that changes one asks a person
 green_tables = ["tool.ruff", "tool.pyright", "tool.pytest", "tool.importlinter", "tool.coverage",
                 "tool.mutmut", "tool.deptry"]
+# The same for a pyproject.toml below the root, such as a package's: only its pytest table, which
+# pytest would prefer to the root's for the tests under it (ADR 0024)
+nested_green_tables = ["tool.pytest"]
 tests = ["tests/**", "framework_tests/**", "**/tests/**", "**/test_*.py", "**/*_test.py", "**/conftest.py"]
 progress = ["docs/progress/**"]
 tasks_dir = "docs/progress/tasks"
@@ -65,8 +71,10 @@ why = "A skip or xfail names its ticket in the reason, such as BUG-123 (section 
 
 [bash]
 # Shell commands may not change these; edits go through Edit or Write, where edit_guard sees them.
+# An entry ending in / is a folder; any other entry is a file of that name anywhere in the repository.
 protected = [".claude/", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "docs/blueprint/",
-             ".github/", "docs/progress/tasks/", "pyproject.toml", ".git/"]
+             ".github/", "docs/progress/tasks/", "pyproject.toml", ".git/", "pytest.ini", ".pytest.ini",
+             "tox.ini", "setup.cfg"]
 write_commands = ['\bsed\b.*\s-i', '\bperl\b.*\s-\w*i', '\b(cp|mv|rm|rmdir|truncate|ln|chmod|chown|touch|install|dd|tee|unlink)\b',
                   '\bpython3?\b.*\s-c\b', '\bgit\s+(checkout|restore|rm|mv)\b']
 # Code run by an interpreter from the command line, a heredoc or stdin; it may not touch the
