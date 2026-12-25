@@ -10,13 +10,18 @@ from structlog.processors import JSONRenderer, TimeStamper, add_log_level, forma
 from structlog.typing import EventDict, FilteringBoundLogger, Processor, WrappedLogger
 
 from .redaction import redact_mapping
+from .standard import mask_standard_logging
 
 _CONTEXT_KEYS = ("run_id", "worker", "test_id", "correlation_id")
 
 
 def configure_logging(*, run_id: str, worker: str, ci: bool) -> None:
-    """Set up logging for this process: JSON lines if `ci`, else readable ones."""
+    """Set up logging for this process: JSON lines if `ci`, else readable ones.
+
+    Records of the standard `logging` module keep their own format, but are masked from now on too.
+    """
     _configure(run_id=run_id, worker=worker, ci=ci)
+    mask_standard_logging()
 
 
 def get_logger() -> FilteringBoundLogger:

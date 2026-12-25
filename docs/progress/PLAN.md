@@ -38,7 +38,7 @@ Exit gate: `just check` green in CI; `qakit doctor` passes.
 | [P0-03](tasks/P0-03.md) | Architecture contracts: import-linter, deptry and the AST test | P0-02 | claude | done |
 | [P0-04](tasks/P0-04.md) | Typed settings with layered sources and secret references | P0-03 | claude | done |
 | [P0-05](tasks/P0-05.md) | Logging with redaction and run context | P0-04 | claude | done |
-| [P0-06](tasks/P0-06.md) | pytest plugin skeleton, markers and strict config | P0-05 | claude | todo |
+| [P0-06](tasks/P0-06.md) | pytest plugin skeleton, markers and strict config | P0-05 | claude | done |
 | [P0-07](tasks/P0-07.md) | Allure 3 baseline and the @step decorator | P0-06 | claude | todo |
 | [P0-08](tasks/P0-08.md) | prek git hooks | P0-07 | claude | todo |
 | [P0-09](tasks/P0-09.md) | Runner image and devcontainer | P0-08 | claude | todo |

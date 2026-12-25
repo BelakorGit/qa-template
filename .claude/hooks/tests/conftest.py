@@ -58,7 +58,7 @@ class Repo:
             **os.environ,
             "CLAUDE_PROJECT_DIR": str(self.root),
             "PYTHONDONTWRITEBYTECODE": "1",
-            "QA_BUILDER_PYTEST": f"{sys.executable} -m pytest",
+            "QA_BUILDER_PYTEST": f"{sys.executable} -m pytest -p no:qakit",
             "QA_BUILDER_SKIP_TOOLS": "ruff,pyright",
             **extra_env,
         }
