@@ -1,0 +1,8 @@
+# Allure 3 (section 15). Paths start at the working directory; `just report` runs in the root.
+name: "QA Platform"
+output: "./reports/allure-report"
+historyPath: "./reports/history.jsonl"
+qualityGate:
+  rules:
+    - maxFailures: 0
+      minTestsCount: 30       # also catches "0 tests collected" accidents
