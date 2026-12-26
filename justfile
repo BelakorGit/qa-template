@@ -6,11 +6,16 @@ kit := ".claude/hooks"
 default:
     @just --list
 
-# First run: Python environment, pyright for check-fast and the LSP plugin, kit self-check
+# First run: Python environment, Allure command line, pyright for check-fast and the LSP plugin, kit self-check
 setup:
     uv sync
+    npm ci --ignore-scripts
     uv tool install pyright
     python3 {{kit}}/checks.py config
+
+# Build the Allure 3 report and open it until Ctrl+C; `just report build` only builds it and exits 1 if the quality gate fails
+report mode="open":
+    npx --no-install allure generate reports/allure-results --clean --host 127.0.0.1 {{ if mode == "open" { "--open" } else if mode == "build" { "" } else { error("use `just report` or `just report build`") } }}
 
 # Format, lint and types on changed files, in seconds
 check-fast:

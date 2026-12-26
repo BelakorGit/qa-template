@@ -32,7 +32,12 @@ minversion = "9.0"
 required_plugins = ["qakit"]   # without it no marker policy applies, and a production run would run every test
 strict = true                  # strict config, markers, parametrization IDs and xfail
 testpaths = ["tests"]
-addopts = ["-ra", "--import-mode=importlib"]
+addopts = [
+    "-ra",
+    "--import-mode=importlib",
+    "--alluredir=reports/allure-results",
+    "--clean-alluredir",       # one run per results folder (ADR 0026)
+]
 markers = [
     "smoke: minimal critical-path checks",
     "regression: full functional coverage",

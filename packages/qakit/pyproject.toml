@@ -3,6 +3,8 @@ name = "qakit"
 version = "0.0.0"
 requires-python = ">=3.12"
 dependencies = [
+    "allure-pytest>=2.16.2",
+    "allure-python-commons>=2.16.2",
     "pydantic>=2.14.4",
     "pydantic-settings>=2.16.4",
     "pytest>=9.2",
@@ -20,3 +22,7 @@ build-backend = "uv_build"
 [tool.deptry]
 # The package imports its own subpackages by absolute name (ruff bans relative imports from parents).
 known_first_party = ["qakit"]
+
+[tool.deptry.per_rule_ignores]
+# pytest loads allure-pytest through its entry point; nothing imports it.
+DEP002 = ["allure-pytest"]
