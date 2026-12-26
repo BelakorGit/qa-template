@@ -1,0 +1,40 @@
+# The git hooks (blueprint sections 8 and 22). `just setup` installs them with prek; `uv run prek run` tries them.
+# Every hook is local and only checks: a fix during a commit would change the diff that was verified and reviewed.
+repos:
+  - repo: local
+    hooks:
+      - id: ruff-check
+        name: ruff check
+        language: system
+        entry: uv run --no-sync ruff check --force-exclude
+        types_or: [python, pyi]
+
+      - id: ruff-format
+        name: ruff format
+        language: system
+        entry: uv run --no-sync ruff format --check --force-exclude
+        types_or: [python, pyi]
+
+      - id: uv-lock
+        name: uv.lock matches pyproject.toml
+        language: system
+        entry: uv lock --check
+        pass_filenames: false
+        always_run: true
+
+      # Scans the staged files, not git's diff of them (ADR 0027). -I keeps files in tools/ and PYTHONPATH from
+      # standing in for the modules the script imports.
+      - id: gitleaks
+        name: Gitleaks
+        language: system
+        entry: uv run --no-sync python -I tools/gitleaks.py staged
+        pass_filenames: false
+        always_run: true
+
+      # In the two excluded folders the text is an example inside a test.
+      - id: no-wait-for-timeout
+        name: no wait_for_timeout, wait on state
+        language: pygrep
+        entry: wait_for_timeout\(
+        types_or: [python, pyi]
+        exclude: ^(framework_tests|\.claude)/

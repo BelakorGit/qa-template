@@ -7,7 +7,8 @@
 # or setup.cfg anywhere defines green for the tests under it (ADR 0024).
 guardrails = [".claude/**", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "docs/blueprint/**",
               ".github/**", "**/ruff.toml", "pyrightconfig.json", ".pre-commit-config.yaml", "prek.toml",
-              "**/pytest.ini", "**/.pytest.ini", "**/tox.ini", "**/setup.cfg"]
+              "**/pytest.ini", "**/.pytest.ini", "**/tox.ini", "**/setup.cfg",
+              ".gitleaks.toml", ".gitleaksignore", "tools/gitleaks.py"]
 # pyproject.toml tables that define green; an edit that changes one asks a person
 green_tables = ["tool.ruff", "tool.pyright", "tool.pytest", "tool.importlinter", "tool.coverage",
                 "tool.mutmut", "tool.deptry"]
@@ -32,7 +33,8 @@ security_paths = [".claude/**", ".github/**", "justfile", "pyproject.toml", "doc
                   "plugins/tracker-*/**", "plugins/tms-*/**", "apps/qa-console/app/**",
                   "packages/qakit/src/qakit/config/**", "packages/qakit/src/qakit/observability/**",
                   "packages/qakit/src/qakit/defects/**", "config/ai.yaml", "config/pentest-scope.yaml",
-                  "**/*secret*", "**/*token*", "**/*auth*"]
+                  "**/*secret*", "**/*token*", "**/*auth*", ".pre-commit-config.yaml", "prek.toml",
+                  ".gitleaks.toml", ".gitleaksignore", "tools/gitleaks.py"]
 
 [review]
 max_rounds = 2
@@ -74,7 +76,8 @@ why = "A skip or xfail names its ticket in the reason, such as BUG-123 (section 
 # An entry ending in / is a folder; any other entry is a file of that name anywhere in the repository.
 protected = [".claude/", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "docs/blueprint/",
              ".github/", "docs/progress/tasks/", "pyproject.toml", ".git/", "pytest.ini", ".pytest.ini",
-             "tox.ini", "setup.cfg"]
+             "tox.ini", "setup.cfg", ".pre-commit-config.yaml", "prek.toml", ".gitleaks.toml",
+             ".gitleaksignore", "tools/gitleaks.py"]
 write_commands = ['\bsed\b.*\s-i', '\bperl\b.*\s-\w*i', '\b(cp|mv|rm|rmdir|truncate|ln|chmod|chown|touch|install|dd|tee|unlink)\b',
                   '\bpython3?\b.*\s-c\b', '\bgit\s+(checkout|restore|rm|mv)\b']
 # Code run by an interpreter from the command line, a heredoc or stdin; it may not touch the
@@ -117,9 +120,30 @@ why = "No force push."
 regex = '\bgit\s+push\b.*\b(main|master)\b'
 why = "Never push to main: push a task branch and let a person merge the pull request."
 
+# --no-verify, also shortened as git allows; not --no-verbose
 [[bash.deny]]
-regex = '--no-verify\b|(^|[\s;&|])(SKIP|PREK_SKIP|PRE_COMMIT_ALLOW_NO_CONFIG)=|\bcore\.hooksPath\b'
+regex = '--no-ver(?!b)|(^|[\s;&|])(SKIP|PREK_SKIP|(PRE_COMMIT|PREK)_ALLOW_NO_CONFIG)='
 why = "Never skip or redirect the git hooks: they are part of the gate."
+
+# `git commit -n`, also in a group such as -anm or in quotes. The words before it are stepped over: quoted text such as
+# a message, escaped characters, redirects such as 2>&1 and line continuations. A letter that takes a value ends the
+# group: -uno and -m"no" are no -n. No two alternatives may match the same text, or the time can grow exponentially.
+[[bash.deny]]
+regex = '''\bgit\b[^;&|\n]*\scommit(?:(?:\s|\\\n)+(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[^\n]|[<>]&|[^\s;&|"'\\])+)*?(?:\s|\\\n)+["']?-(?:(?![mFCctuS])[a-zA-Z])*n'''
+why = "Never skip the git hooks: `git commit -n` is --no-verify."
+
+# core.hooksPath in any case, and the options, variables and folders that bring in a git config that could set it
+[[bash.deny]]
+regex = '(?i:\bcore\.hookspath\b|\binclude(if\.\S*)?\.path\b)|\bgit\b[^;&|\n]*\s--config-env\b|(^|[\s;&|])GIT_CONFIG\w*=|(^|[\s;&|])(HOME|XDG_CONFIG_HOME)=[\s\S]*\bgit\b'
+why = "Never redirect the git hooks, or point git at another config that could: they are part of the gate."
+
+[[bash.deny]]
+regex = '(^|[\s;&|])(PATH|PYTHON\w*|UV_\w*)=[\s\S]*\bgit\b[\s\S]*\bcommit\b'
+why = "Commit without changing PATH, PYTHON* or UV_*: they choose the programs and modules the git hooks run."
+
+[[bash.deny]]
+regex = '\bprek\s+([^\s;&|]+\s+)*?(un)?install\b'
+why = "A person installs the git hooks, with `just setup`."
 
 [[bash.deny]]
 regex = '\b(ba|z)?sh\s+-c\b.*\bgit\b.*\bcommit\b|\beval\b.*\bcommit\b|\bpython3?\b.*\s-c\b.*\bgit\b.*\bcommit\b'

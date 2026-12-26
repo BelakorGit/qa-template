@@ -9,6 +9,7 @@ dependencies = ["qakit", "sut"]
 dev = [
     "deptry>=0.25.1",
     "import-linter>=2.18",
+    "prek>=0.6.1",
     "pyright[nodejs]>=1.1.414",
     "pytest>=9.2",
     "ruff>=0.17.7",
@@ -82,7 +83,7 @@ venv = ".venv"
 pythonVersion = "3.12"
 typeCheckingMode = "basic"     # tests/ and framework_tests/
 strict = ["packages", "plugins"]
-include = ["packages", "plugins", "tests", "framework_tests"]
+include = ["packages", "plugins", "tests", "framework_tests", "tools"]
 
 # Layers inside the monorepo, section 22: sut may import qakit, never the other way round.
 [tool.importlinter]
