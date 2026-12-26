@@ -54,8 +54,9 @@
   "sandbox": {
     "enabled": true,
     "filesystem": {
-      "allowWrite": ["~/.cache/uv", "~/Library/Caches/uv", "~/.local/share/uv"],
-      "denyWrite": [".claude", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "docs/blueprint", ".github"]
+      "allowWrite": ["~/.cache/uv", "~/Library/Caches/uv", "~/.local/share/uv", "~/.cache/prek"],
+      "denyWrite": [".claude", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "docs/blueprint", ".github",
+                    ".pre-commit-config.yaml", "tools/gitleaks.py"]
     },
     "network": {
       "allowedDomains": ["pypi.org", "files.pythonhosted.org", "github.com", "api.github.com",
