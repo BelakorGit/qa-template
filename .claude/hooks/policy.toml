@@ -102,6 +102,9 @@ readonly_allow = ['^git\s+(diff|log|show|status|blame|ls-files|rev-parse|grep)\b
 verifier_allow = ['^just\s+(verify|check|check-fast|hooks-test)\b', '^gh\s+run\s+(view|list)\b',
                   '^git\s+(status|diff|log)\b', '^(cat|head|tail|grep|ls)\b']
 readonly_forbid = '''(\s-delete\b|\s-exec(dir)?\b|\s-fprint|(?<![<>&\d])>{1,2}|\btee\b|\bsed\b.*\s-i)'''
+# git subcommands that make or rewrite commits without the pre-commit hook or the commit gate. bash_guard refuses
+# them however they're spelled, also through an alias; each task is one new commit through the gate.
+git_refused = ["am", "cherry-pick", "commit-tree", "fast-import", "filter-branch", "rebase", "revert"]
 
 # Refused for everyone, in every permission mode: a hook's deny always holds.
 [[bash.deny]]
@@ -125,12 +128,8 @@ why = "Never push to main: push a task branch and let a person merge the pull re
 regex = '--no-ver(?!b)|(^|[\s;&|])(SKIP|PREK_SKIP|(PRE_COMMIT|PREK)_ALLOW_NO_CONFIG)='
 why = "Never skip or redirect the git hooks: they are part of the gate."
 
-# `git commit -n`, also in a group such as -anm or in quotes. The words before it are stepped over: quoted text such as
-# a message, escaped characters, redirects such as 2>&1 and line continuations. A letter that takes a value ends the
-# group: -uno and -m"no" are no -n. No two alternatives may match the same text, or the time can grow exponentially.
-[[bash.deny]]
-regex = '''\bgit\b[^;&|\n]*\scommit(?:(?:\s|\\\n)+(?:"(?:\\[\s\S]|[^"\\])*"|'[^']*'|\\[^\n]|[<>]&|[^\s;&|"'\\])+)*?(?:\s|\\\n)+["']?-(?:(?![mFCctuS])[a-zA-Z])*n'''
-why = "Never skip the git hooks: `git commit -n` is --no-verify."
+# `git commit -n` in any spelling, a commit the gate wouldn't see and the git_refused subcommands are read from the
+# words git would get, in bash_guard.py (git_problem), not matched with a pattern here.
 
 # core.hooksPath in any case, and the options, variables and folders that bring in a git config that could set it
 [[bash.deny]]

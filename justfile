@@ -6,9 +6,10 @@ kit := ".claude/hooks"
 default:
     @just --list
 
-# First run: Python environment, Allure command line, Gitleaks, git hooks, pyright for check-fast and the LSP plugin, kit self-check
+# First run: Python environment, uv's package index cache (the framework tests run uv offline), Allure command line, Gitleaks, git hooks, pyright for check-fast and the LSP plugin, kit self-check
 setup:
     uv sync
+    uv lock --check --refresh
     npm ci --ignore-scripts
     uv run --no-sync python tools/gitleaks.py install
     uv run prek install --config .pre-commit-config.yaml

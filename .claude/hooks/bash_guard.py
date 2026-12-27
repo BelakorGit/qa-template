@@ -3,19 +3,37 @@
 files and shell writes to guardrail or task files, and keep the reviewers and the verifier to their
 read-only command lists.
 
-A command is judged as the shell would run it: quoted text and heredoc bodies stay with the command
-that owns them, and the code passed to `sh -c` or fed to a shell heredoc is checked as a command too.
-A heredoc that is only data, such as notes written to a scratch file, isn't read as commands.
+A command is judged as the shell would run it: line continuations joined, quoted text and heredoc
+bodies kept with the command that owns them, and the code passed to `sh -c`, fed to a shell heredoc
+or run by `$(...)` checked as a command too. A heredoc that is only data, such as notes written to a
+scratch file, isn't read as commands. git commands are read from the words git would get.
 """
 
 from __future__ import annotations
 
+import itertools
 import os
 import re
 from pathlib import Path
 from typing import Any
 
-from _lib import Segment, branch, decide, policy, read_event, rel, split_shell, words
+from _lib import (
+    OUTPUT_REDIRECT,
+    Segment,
+    argv,
+    branch,
+    commit_flag_problems,
+    decide,
+    git_calls,
+    join_continuations,
+    policy,
+    read_event,
+    rel,
+    shell_words,
+    split_shell,
+    substitutions,
+    words,
+)
 
 SEPARATORS = re.compile(r"\s*(?:&&|\|\||;|\|&?|\n)\s*")
 SHELL = re.compile(r"^(?:\S*/)?(?:ba|z|da|k)?sh$")
@@ -23,6 +41,14 @@ QUOTED_HINT = (
     " This guard also matches quoted text, such as a search pattern. If you were only searching, "
     "search for a shorter fragment that isn't a whole command."
 )
+# The commit gate runs only for a command that Claude Code sees as `git commit`, so a commit has to look like one.
+COMMIT_PLAINLY = (
+    'Run git commit as a plain command of its own, on one line, such as `git commit -m "<message>"`, so the '
+    "commit gate sees it: nothing before git but VAR=value, no git option or alias before commit, and not after a "
+    "wrapper such as time or env, or inside a subshell, a group, $(...), a heredoc or interpreter code."
+)
+# `git commit` in interpreter code, such as subprocess.run(["git", "commit", ...])
+COMMIT_IN_CODE = re.compile(r"\bgit\b[\s\"',\[\]]*commit\b")
 
 
 def segments(command: str) -> list[str]:
@@ -129,8 +155,54 @@ def protected_write(command: str, depth: int = 0) -> bool:
     return False
 
 
-def redirect_targets(command: str) -> list[str]:
-    return [t.strip("'\"").removeprefix("./") for t in re.findall(r"(?<![<>&\d])>{1,2}\s*([^\s;&|<>]+)", command)]
+def redirect_targets(command: str, depth: int = 0) -> list[str]:
+    """The files the command's redirections write: `>`, `>>`, `>|`, `&>`, `<>`, also after a file descriptor such
+    as `2>`, and `>&` to a file, but not a copy of a descriptor such as `2>&1`. Inside `$(...)` too."""
+    targets: list[str] = []
+    for head, _body, _sep in split_shell(command)[0]:
+        found = shell_words(head)
+        for word, target in itertools.pairwise(found):
+            if not word.op or target.op or not OUTPUT_REDIRECT.fullmatch(word.text):
+                continue
+            if word.text.endswith(">&") and re.fullmatch(r"\d+-?|-", target.text):
+                continue
+            targets.append(target.text.removeprefix("./"))
+        if depth < 3:
+            for code in substitutions(head):
+                targets += redirect_targets(code, depth + 1)
+    return targets
+
+
+def git_problem(command: str, depth: int = 0) -> str | None:
+    """Why a git command in this command may not run, read from the words the shell would pass to git.
+
+    Refused: the subcommands in policy.toml `git_refused`, which commit without the pre-commit hook; a commit
+    that isn't a plain `git commit`, since the commit gate wouldn't see it; and -n, --no-verify or --amend on it.
+    """
+    refused = policy()["bash"]["git_refused"]
+    for group in pipelines(split_shell(command)[0]):
+        text = "\n".join(head + "\n" + body for head, body, _ in group)
+        for k, (head, body, _) in enumerate(group):
+            for code in (*inner_shell_code(head, body), *substitutions(head)):
+                if depth < 3 and (problem := git_problem(code, depth + 1)):
+                    return problem
+            if runs_code(head, body, k > 0) and COMMIT_IN_CODE.search(text):
+                return COMMIT_PLAINLY
+            for call in git_calls(head):
+                if call.sub.startswith("!"):  # a shell alias: its code runs as a command of its own
+                    if depth < 3 and (problem := git_problem(call.sub[1:], depth + 1)):
+                        return problem
+                elif call.sub in refused:
+                    return (
+                        f"`git {call.sub}` makes or rewrites commits without the pre-commit hook and the commit "
+                        "gate. Each task is one new commit through the gate; ask the person if it's really needed."
+                    )
+                elif call.sub == "commit":
+                    if depth or not call.plain:
+                        return COMMIT_PLAINLY
+                    if problems := commit_flag_problems(argv(call.args)):
+                        return problems[0]
+    return None
 
 
 def commands_text(command: str) -> str:
@@ -154,7 +226,8 @@ def in_quotes(spans: list[tuple[int, int]], pos: int) -> bool:
 
 
 def check(event: dict[str, Any]) -> tuple[str, str] | None:
-    command = (event.get("tool_input") or {}).get("command", "")
+    raw = (event.get("tool_input") or {}).get("command", "")
+    command = join_continuations(raw)
     agent = event.get("agent_type") or ""
     rules = policy()["bash"]
     if path := secret_file(command):
@@ -177,6 +250,8 @@ def check(event: dict[str, Any]) -> tuple[str, str] | None:
         if match := re.search(rule["regex"], text):
             quoted = text == command and in_quotes(spans, match.start())
             return "deny", rule["why"] + (QUOTED_HINT if quoted else "")
+    if problem := git_problem(raw):  # the raw command, so a word still knows the line it is on
+        return "deny", problem
     for target in redirect_targets(command):
         if protected_target(target):
             return "deny", (

@@ -77,17 +77,18 @@ AROUND_THE_HOOKS = {
     ),
     "no-veri": ("git commit --no-veri -m 'x [P1-01]'", ["git commit --no-verbose -m 'x [P1-01]'"]),
     "no-verif": ("git commit --no-verif -m 'x [P1-01]'", ["git commit --verbose -m 'x [P1-01]'"]),
+    # A git option before commit is refused on its own now (test_git_commands.py), so the neighbours run other commands.
     "hooks-path-in-lower-case": (
         "git -c core.hookspath=/x/hooks commit -m 'x [P1-01]'",
-        ["git -c user.name=Test commit -m 'x [P1-01]'"],
+        ["git -c user.name=Test log -1"],
     ),
     "include-path": (
         "git -c include.path=/x/config commit -m 'x [P1-01]'",
-        ["git -c core.quotepath=false commit -m 'x [P1-01]'"],
+        ["git -c core.quotepath=false status --short"],
     ),
     "include-if": (
         "git -c includeIf.gitdir:/.path=/x/config commit -m 'x [P1-01]'",
-        ["git -c user.email=test@example.com commit -m 'x [P1-01]'"],
+        ["git -c user.email=test@example.com log -1"],
     ),
     "config-env": (
         "git --config-env=user.name=WHO commit -m 'x [P1-01]'",
@@ -164,6 +165,7 @@ SLOW_INPUTS = {
     "long-message": 'git commit -m "' + "word -word " * 1000 + '"',
     "many-continuations": "git commit" + " \\\n  -m 'line'" * 200,
     "escaped-quotes-never-closed": 'git commit -m "' + 'say \\"-word\\" ' * 500,
+    "300-commits": "git commit -m 'x [P1-01]'; " * 300,
 }
 LIMIT_SECONDS = 0.1
 # Run in a child process, so that a hang ends with the child. It times check() alone, not the interpreter's start.
