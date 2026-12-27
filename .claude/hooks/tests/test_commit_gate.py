@@ -18,7 +18,8 @@ def reason(out: dict) -> str:
 
 def test_the_whole_loop_commits(ready: Repo) -> None:
     assert decision(ready.gate(COMMIT)) is None
-    assert decision(ready.gate("git add -A && " + COMMIT)) is None
+    # The gate judges the index before the command runs, so it can't see what this `git add` stages.
+    assert decision(ready.gate("git add -A && " + COMMIT)) == "deny"
 
 
 def test_manual_check_for_agents_without_hooks(ready: Repo) -> None:

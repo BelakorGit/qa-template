@@ -45,8 +45,10 @@ Work through these steps in order. Don't skip one, and change only the task's `f
    A test a reviewer sends back goes to the test-writer. Extra assertions in a test the red run saw
    still count; a new or rewritten test needs a red run of its own, so ask the person how first.
 8. **Commit.** Set `status: done` in the task file and in its row in docs/progress/PLAN.md, and add
-   one line to docs/progress/LOG.md (`- <date> $0 <title>: <summary>`). Then `git add -A` and
-   `git commit -m "<type>(<scope>): <summary> [$0]"`; a second `-m` adds a body or trailer. The
-   commit gate decides; if it refuses, fix what it names and return to the step it points to.
+   one line to docs/progress/LOG.md (`- <date> $0 <title>: <summary>`). Stage the changed
+   files by name with `git add <file> ...` (`git add -A` trips over the sandbox's empty placeholders).
+   Then, as a separate command, `git commit -m "<type>(<scope>): <summary> [$0]"`; a second `-m` adds
+   a body or trailer. The commit gate decides; if it refuses, fix what it names and return to the
+   step it points to.
 9. **Report.** List the commands you ran and their results, each reviewer's verdict and the minors
    you logged. The person pushes `task/$0`, opens the pull request and merges it.

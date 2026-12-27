@@ -56,7 +56,8 @@
     "filesystem": {
       "allowWrite": ["~/.cache/uv", "~/Library/Caches/uv", "~/.local/share/uv", "~/.cache/prek"],
       "denyWrite": [".claude", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "docs/blueprint", ".github",
-                    ".pre-commit-config.yaml", "tools/gitleaks.py"]
+                    ".pre-commit-config.yaml", "tools/gitleaks.py", "docker/check.sh", ".devcontainer",
+                    ".devcontainer.json"]
     },
     "network": {
       "allowedDomains": ["pypi.org", "files.pythonhosted.org", "github.com", "api.github.com",

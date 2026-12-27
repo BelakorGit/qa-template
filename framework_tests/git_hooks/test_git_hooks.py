@@ -1,8 +1,8 @@
 """P0-08: the git hooks that `just setup` installs stop a bad commit (sections 7, 8 and 22, ADR 0027).
 
 Each test commits in a throwaway repository that holds copies of the hook config, tools/gitleaks.py and the workspace
-files. prek keeps its home in a temporary folder and uv runs offline against the repository's .venv, so the tests need
-no network, only the Gitleaks that `just setup` installs.
+files. prek keeps its home in a temporary folder and uv runs offline in the environment that runs pytest, so the tests
+need no network, only the Gitleaks that `just setup` installs.
 """
 
 from __future__ import annotations
@@ -58,7 +58,7 @@ def _hook_env(prek_home: Path) -> dict[str, str]:
     }
     env.update(
         PREK_HOME=str(prek_home),
-        UV_PROJECT_ENVIRONMENT=str(REPO_ROOT / ".venv"),
+        UV_PROJECT_ENVIRONMENT=sys.prefix,  # the one that runs this test; the devcontainer keeps it elsewhere
         UV_OFFLINE="1",
         UV_CACHE_DIR=_uv_dir("cache"),
         UV_PYTHON_INSTALL_DIR=_uv_dir("python"),
@@ -198,6 +198,26 @@ def test_a_clean_commit_goes_through(new_repo: Callable[[str], HookRepo], when: 
     repo.stage("app.cfg", CLEAN_LINE)
     commit = repo.commit()
     assert commit.made, commit.output
+
+
+def test_a_hook_installed_on_the_other_side_of_a_shared_checkout_still_checks(repo: HookRepo, tmp_path: Path) -> None:
+    """The host's path to prek doesn't exist in the devcontainer: the hook takes prek from PATH and checks the same."""
+    repo.install_hooks()
+    hook = repo.root / ".git/hooks/pre-commit"
+    elsewhere = tmp_path / "host/.venv/bin/prek"
+    text, replaced = re.subn(r"(?m)^PREK=/.*$", f"PREK={elsewhere}", hook.read_text())
+    assert replaced == 1, text
+    hook.write_text(text)
+    path = {"PATH": f"{os.environ['PATH']}{os.pathsep}{Path(sys.prefix) / 'bin'}"}
+
+    repo.stage("app.cfg", CLEAN_LINE)
+    clean = repo.commit(env=path)
+    repo.stage("waits.py", WAITS)
+    waits = repo.commit(env=path)
+
+    assert clean.made, clean.output
+    assert not waits.made, waits.output
+    assert waits.failed_hooks == {"no-wait-for-timeout"}, waits.output
 
 
 @dataclass
@@ -615,7 +635,9 @@ def test_a_changed_install_is_refused(repo: HookRepo, tmp_path: Path, change: Ca
 
 def test_just_setup_installs_gitleaks_and_the_git_hook() -> None:
     """`just setup` leaves a clone with the scanner and the hook."""
-    result = _run(["just", "--dry-run", "setup"], REPO_ROOT, dict(os.environ))
+    # The devcontainer keeps the hook it shares with the host, so without its marker.
+    env = {k: v for k, v in os.environ.items() if k != "QA_TEMPLATE_DEVCONTAINER"}
+    result = _run(["just", "--dry-run", "setup"], REPO_ROOT, env)
     assert result.returncode == 0, _plain(result)
     commands = [line.strip() for line in result.stderr.splitlines()]
     assert "uv run --no-sync python tools/gitleaks.py install" in commands, _plain(result)

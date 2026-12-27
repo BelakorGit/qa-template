@@ -1,0 +1,4 @@
+# An allowlist: nothing enters the build context unless it is named here, so no credential file reaches the Docker
+# daemon or an image layer. An image with its own needs brings a <name>.dockerignore next to its Dockerfile.
+*
+!tools/gitleaks.py

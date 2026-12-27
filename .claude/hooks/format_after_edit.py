@@ -7,11 +7,11 @@ from __future__ import annotations
 import shutil
 import subprocess
 
-from _lib import ROOT, block, read_event, rel
+from _lib import ROOT, block, project_environment, read_event, rel
 
 
 def ruff() -> str | None:
-    local = ROOT / ".venv" / "bin" / "ruff"
+    local = project_environment() / "bin" / "ruff"
     return str(local) if local.exists() else shutil.which("ruff")
 
 

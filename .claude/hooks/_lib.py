@@ -581,6 +581,16 @@ def commit_flag_problems(args: list[str]) -> list[str]:
     return problems
 
 
+# --- the project's environment ---------------------------------------------------------------
+
+
+def project_environment() -> Path:
+    """The virtual environment uv uses here: UV_PROJECT_ENVIRONMENT, read from the root as uv does, or .venv.
+
+    The devcontainer sets the variable. The checkout's .venv then belongs to the host and can't run in the container."""
+    return ROOT / (os.environ.get("UV_PROJECT_ENVIRONMENT") or ".venv")
+
+
 # --- git -----------------------------------------------------------------------------------
 
 
@@ -610,6 +620,7 @@ def branch() -> str:
 SANDBOX_STANDINS = (
     ".bash_profile",
     ".bashrc",
+    ".devcontainer.json",
     ".gitconfig",
     ".gitmodules",
     ".idea",
@@ -635,6 +646,13 @@ def sandbox_standins() -> list[str]:
     """Untracked paths at the repo root that carry a sandbox stand-in name and look like one."""
     untracked = git("ls-files", "--others", "--exclude-standard", "--", *SANDBOX_STANDINS).splitlines()
     return [p for p in untracked if p in SANDBOX_STANDINS and is_standin(ROOT / p)]
+
+
+def staged_standins() -> list[str]:
+    """Stand-ins the next commit would add or empty. Only the index tells: the sandbox takes the file away again."""
+    base = "HEAD" if has_head() else EMPTY_TREE
+    staged = git("diff", "--cached", "--name-only", "--no-renames", "--diff-filter=d", base, "--", *SANDBOX_STANDINS)
+    return [p for p in staged.splitlines() if p in SANDBOX_STANDINS and git("cat-file", "-s", f":{p}").strip() == "0"]
 
 
 def _on_worktree_index(fn: Callable[[dict[str, str], str], str]) -> str:

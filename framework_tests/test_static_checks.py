@@ -9,6 +9,7 @@ from __future__ import annotations
 
 import json
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -79,8 +80,8 @@ def _ruff_stdin(filename: str, source: str) -> list[dict[str, object]]:
     return diagnostics
 
 
-def _pyright(project: Path) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
-    result = _uv_run("pyright", "--outputjson", "-p", str(project))
+def _pyright(project: Path, *options: str) -> tuple[subprocess.CompletedProcess[str], dict[str, object]]:
+    result = _uv_run("pyright", "--outputjson", "-p", str(project), *options)
     assert result.returncode in (0, 1), f"pyright did not run:\n{_output(result)}"
     report: dict[str, object] = json.loads(result.stdout)
     return result, report
@@ -137,7 +138,8 @@ def test_pyright_is_strict_for_packages_only_and_the_repo_is_clean(tmp_path: Pat
         f"strict mode leaked into tests/; reported {rules}"
     )
 
-    repo_result, repo_report = _pyright(REPO_ROOT)
+    # The environment that runs this test: in the devcontainer it isn't the checkout's .venv.
+    repo_result, repo_report = _pyright(REPO_ROOT, "--venvpath", str(Path(sys.prefix).parent))
     summary = repo_report["summary"]
     assert isinstance(summary, dict)
     assert repo_result.returncode == 0, _output(repo_result)

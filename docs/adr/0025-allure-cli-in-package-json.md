@@ -63,3 +63,18 @@ and in `docker/Dockerfile`" with "for playwright-cli and the MCP servers, set by
 `docker/Dockerfile`, and in the repository's `.npmrc` for the Allure command line".
 
 §22, the list of decisions: add ADR 0025, "The Allure 3 command line comes from package.json and a lock file".
+
+## Amendment, 2026-12-27 (P0-09)
+**npm 11.10 or later is required.** `package.json` now asks for it under `engines`, next to Node. With the
+`engine-strict=true` above, `npm ci` and `npm install` stop with `EBADENGINE` on an older npm.
+
+**Why.** An older npm doesn't know `min-release-age` and ignores it without a word, so the cooldown of §22 looked active
+where it wasn't. Measured on 2026-12-27, asking for a release that is at least 100 years old: npm 11.21.3 refuses with
+`ETARGET`, npm 10.9.9 installs it. `npm config get min-release-age` prints the value on both, so reading the setting
+proves nothing.
+
+**Consequences.** Node 22 comes with npm 10.9, so its users upgrade npm or move to Node 24, whose current releases bring
+npm 11.19 or later. The runner image takes Node 24.24.0 with npm 11.21.3. CI (P0-12) needs a new enough npm too.
+
+**Blueprint change.** In the text for §0 above, step 1 reads "Node 22.18 or later with npm 11.10 or later" instead of
+"Node 22.18 or later".
