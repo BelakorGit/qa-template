@@ -19,12 +19,14 @@ from _lib import (
     change_hash,
     changed_files,
     changed_since_red,
+    commit_flag_problems,
     decide,
     file_at,
     git,
     has_head,
     is_approved,
     is_test_path,
+    join_continuations,
     load_task,
     plan_status,
     policy,
@@ -32,6 +34,7 @@ from _lib import (
     read_json,
     records,
     required_reviewers,
+    runs_commit,
     sandbox_standins,
     snapshot,
     split_shell,
@@ -89,21 +92,27 @@ def parse_commit(segment: str) -> tuple[str | None, bool, list[str]]:
             parts.append(arg[2:])
         elif arg == "--all":
             stage_all = True
-        elif arg == "--no-verify":
-            problems.append("Never skip the git hooks (--no-verify).")
-        elif arg == "--amend":
-            problems.append("Don't amend: each task is one new commit through the gate.")
         elif arg in NEEDS_MESSAGE or arg.startswith(("--file=", "--template=")):
             problems.append("Pass the message with -m, so the gate can read it.")
-        elif re.fullmatch(r"-[a-zA-Z]+", arg):
-            flags = arg[1:]
-            if "n" in flags:
-                problems.append("Never skip the git hooks (-n).")
-            stage_all = stage_all or "a" in flags
-            if flags.endswith("m"):
-                message = args[i + 1] if i + 1 < len(args) else None
-                i += 2
-                continue
+        elif arg.startswith("--"):
+            problems += commit_flag_problems([arg])  # --no-verify and --amend, also shortened
+        elif re.fullmatch(r"-[a-zA-Z]\S*", arg):  # a group of short options, such as -am or -anm
+            problems += commit_flag_problems([arg])
+            for pos in range(1, len(arg)):
+                flag, rest = arg[pos], arg[pos + 1 :]
+                stage_all = stage_all or flag == "a"
+                if flag in "mFCct":  # takes a value: the rest of the group, or the next word
+                    value = rest or (args[i + 1] if i + 1 < len(args) else None)
+                    if flag != "m":
+                        problems.append("Pass the message with -m, so the gate can read it.")
+                    elif value is not None:
+                        parts.append(value)
+                    i += 0 if rest else 1
+                    break
+                if flag in "uS":  # an optional value, only ever attached
+                    break
+                if flag == "e":
+                    problems.append("Pass the message with -m, so the gate can read it.")
         i += 1
     message = "\n\n".join(parts) if parts else None  # git joins -m values as paragraphs
     return message, stage_all, problems
@@ -224,12 +233,12 @@ def main() -> None:
         problems = gate(sys.argv[2], [])
         print("commit gate: pass" if not problems else "commit gate: refused\n- " + "\n- ".join(problems))
         sys.exit(1 if problems else 0)
-    command = (read_event().get("tool_input") or {}).get("command", "")
+    command = join_continuations((read_event().get("tool_input") or {}).get("command", ""))
     staged_by_command = False
     for part in (head for head, _body, _sep in split_shell(command)[0]):
         if re.match(r"git\s+add\s+(-A|--all|\.)(\s|$)", part):
             staged_by_command = True
-        if re.search(r"\bgit\b.*\scommit\b", part):
+        if runs_commit(part):  # git's words, not text that only mentions git and commit
             message, stage_all, cmd_problems = parse_commit(part)
             problems = gate(message, cmd_problems, stage_all, staged_by_command)
             if problems:

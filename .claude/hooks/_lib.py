@@ -22,7 +22,7 @@ from collections import Counter
 from collections.abc import Callable, Iterable
 from functools import cache
 from pathlib import Path
-from typing import Any, NoReturn
+from typing import Any, NamedTuple, NoReturn
 
 ROOT = Path(os.environ.get("CLAUDE_PROJECT_DIR") or Path(__file__).resolve().parents[2]).resolve()
 KIT = ROOT / ".claude"
@@ -197,7 +197,8 @@ def split_shell(command: str) -> tuple[list[Segment], list[tuple[int, int]]]:  #
             flush(command[i : i + 2])
             i += 2
             continue
-        if c in ";|" or (c == "&" and command[i - 1 : i] not in (">", "<") and command[i + 1 : i + 2] != ">"):
+        pipe = c == "|" and command[i - 1 : i] != ">"  # `>|` is a redirection that overwrites, not a pipe
+        if c == ";" or pipe or (c == "&" and command[i - 1 : i] not in (">", "<") and command[i + 1 : i + 2] != ">"):
             flush(c)
             i += 1
             continue
@@ -214,6 +215,370 @@ def words(text: str) -> list[str]:
         return shlex.split(text, posix=True)
     except ValueError:
         return text.split()
+
+
+# A comment starts at a `#` that begins a word.
+WORD_BREAK = " \t\n;&|()<>"
+
+
+def _heredoc_end(command: str, i: int, pending: list[tuple[str, bool]]) -> int:
+    """Where the heredoc bodies that start at i end: just after the last one's delimiter line."""
+    n = len(command)
+    for delimiter, strip_tabs in pending:
+        while i < n:
+            j = command.find("\n", i)
+            line = command[i : n if j == -1 else j]
+            i = n if j == -1 else j + 1
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                break
+    return i
+
+
+def join_continuations(command: str) -> str:
+    """The command as the shell reads it: a backslash that ends a line joins the next line to it.
+
+    Not in single quotes, comments or heredoc bodies, where a backslash before a newline stays. The guards judge this
+    form, so a command that is split over lines is judged whole.
+    """
+    out: list[str] = []
+    pending: list[tuple[str, bool]] = []
+    quote, i, n = "", 0, len(command)
+    while i < n:
+        c = command[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+            out.append(c)
+            i += 1
+        elif c == "\\" and i + 1 < n:
+            if command[i + 1] != "\n":
+                out.append(command[i : i + 2])
+            i += 2
+        elif quote:
+            quote = "" if c == '"' else quote
+            out.append(c)
+            i += 1
+        elif c in "'\"":
+            quote = c
+            out.append(c)
+            i += 1
+        elif c == "#" and (not out or out[-1][-1] in WORD_BREAK):
+            j = command.find("\n", i)
+            j = n if j == -1 else j
+            out.append(command[i:j])
+            i = j
+        elif command.startswith("<<<", i):
+            out.append("<<<")
+            i += 3
+        elif match := HEREDOC.match(command, i):
+            pending.append((match.group(3), match.group(1) == "-"))
+            out.append(match.group(0))
+            i = match.end()
+        elif c == "\n" and pending:
+            j = _heredoc_end(command, i + 1, pending)
+            out.append(command[i:j])
+            pending.clear()
+            i = j
+        else:
+            out.append(c)
+            i += 1
+    return "".join(out)
+
+
+class Word(NamedTuple):
+    """One word of a command as the program receives it, or an operator that the shell keeps for itself."""
+
+    text: str
+    op: bool = False  # a redirection, or one of ( ) $( and the backquote
+    line: int = 0  # how many line continuations come before it in the command
+
+
+REDIRECT = re.compile(r"&>>|&>|>>|>\||>&|<<<|<<-|<<|<>|<&|>|<")
+# The redirections that write a file; `>&` does too, unless a file descriptor follows it
+OUTPUT_REDIRECT = re.compile(r"\d*(?:>>|>\||>&|<>|>)|&>>|&>")
+
+
+# One pass of a character scanner, like split_shell.
+def shell_words(text: str) -> list[Word]:  # noqa: PLR0912, PLR0915
+    """Split one command into words as the shell does: quotes removed, escapes resolved, a comment dropped.
+
+    A line continuation joins two lines without splitting a word; each word's `line` counts the continuations before
+    it. Redirections (`>`, `2>&1`, `&>`, `>|`, `<<`) and `(`, `)`, `$(` and the backquote come as operators of
+    their own, and the word after a redirection is its target. `$(...)` in double quotes stays part of the word:
+    `substitutions` finds it.
+    """
+    found: list[Word] = []
+    buf: list[str] = []
+    begun: int | None = None  # the line the current word began on
+    line, i, n = 0, 0, len(text)
+
+    def start() -> None:
+        nonlocal begun
+        if begun is None:
+            begun = line
+
+    def end() -> None:
+        nonlocal begun
+        if begun is not None:
+            found.append(Word("".join(buf), line=begun))
+            buf.clear()
+            begun = None
+
+    while i < n:
+        c = text[i]
+        if c == "\\" and i + 1 < n:
+            if text[i + 1] == "\n":
+                line += 1
+            else:
+                start()
+                buf.append(text[i + 1])
+            i += 2
+        elif c == "'":
+            start()
+            j = text.find("'", i + 1)
+            j = n if j == -1 else j
+            buf.append(text[i + 1 : j])
+            i = j + 1
+        elif c == '"':
+            start()
+            i += 1
+            while i < n and text[i] != '"':
+                if text[i] == "\\" and text[i + 1 : i + 2] in ('"', "\\", "$", "`", "\n"):
+                    if text[i + 1] == "\n":
+                        line += 1
+                    else:
+                        buf.append(text[i + 1])
+                    i += 2
+                else:
+                    buf.append(text[i])
+                    i += 1
+            i += 1
+        elif c in " \t\n":
+            end()
+            if c == "\n":
+                line += 1
+            i += 1
+        elif c == "#" and begun is None:
+            j = text.find("\n", i)
+            i = n if j == -1 else j
+        elif c in "<>" or (c == "&" and text[i + 1 : i + 2] == ">"):
+            fd = "".join(buf) if begun is not None and "".join(buf).isdigit() else ""
+            if fd:
+                buf.clear()
+                begun = None
+            else:
+                end()
+            match = REDIRECT.match(text, i)
+            op = match.group(0) if match else c
+            found.append(Word(fd + op, op=True, line=line))
+            i += len(op)
+        elif c in "()`" or text.startswith("$(", i):
+            end()
+            op = "$(" if c == "$" else c
+            found.append(Word(op, op=True, line=line))
+            i += len(op)
+        else:
+            start()
+            buf.append(c)
+            i += 1
+    end()
+    return found
+
+
+def substitutions(text: str) -> list[str]:
+    """The code inside each `$(...)`, `<(...)`, `>(...)` and backquoted command of the text, in double quotes too."""
+    found: list[str] = []
+    quote, i, n = "", 0, len(text)
+    while i < n:
+        c = text[i]
+        if quote == "'":
+            quote = "" if c == "'" else quote
+            i += 1
+        elif c == "\\":
+            i += 2
+        elif c == "'" and not quote:
+            quote = "'"
+            i += 1
+        elif c == '"':
+            quote = "" if quote else '"'
+            i += 1
+        elif text.startswith(("$(", "<(", ">("), i):
+            depth, j = 1, i + 2
+            while j < n and depth:
+                if text[j] == "\\":
+                    j += 2
+                    continue
+                depth += {"(": 1, ")": -1}.get(text[j], 0)
+                j += 1
+            found.append(text[i + 2 : j - 1 if depth == 0 else n])
+            i = j
+        elif c == "`":
+            j = i + 1
+            while j < n and text[j] != "`":
+                j += 2 if text[j] == "\\" else 1
+            found.append(text[i + 1 : j])
+            i = j + 1
+        else:
+            i += 1
+    return found
+
+
+def argv(found: list[Word]) -> list[str]:
+    """The arguments a program gets from these words: no redirection or its target, and nothing after a `)`."""
+    out: list[str] = []
+    target = False
+    for word in found:
+        if target:
+            target = False
+        elif word.op and word.text in ("(", ")", "$(", "`"):
+            break
+        elif word.op:
+            target = True  # a redirection: the next word is its target
+        else:
+            out.append(word.text)
+    return out
+
+
+# --- git commands in a shell command ---------------------------------------------------------
+
+ENV_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=.*", re.DOTALL)
+# git's own options that take the next word as their value
+GIT_OPTIONS_WITH_VALUE = frozenset(
+    ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source")
+)
+# Names an alias can't take over, so the guards look up no alias for them. A list literal would take one line per name.
+GIT_BUILTINS = frozenset(
+    """add am annotate apply archive bisect blame branch bundle cat-file check-attr check-ignore check-mailmap
+    check-ref-format checkout checkout-index cherry cherry-pick citool clean clone column commit commit-graph
+    commit-tree config count-objects credential describe diagnose diff diff-files diff-index diff-tree difftool
+    fast-export fast-import fetch fetch-pack filter-branch fmt-merge-msg for-each-ref format-patch fsck gc grep gui
+    hash-object help hook index-pack init instaweb interpret-trailers log ls-files ls-remote ls-tree mailinfo mailsplit
+    maintenance merge merge-base merge-file merge-tree mergetool mktag mktree multi-pack-index mv name-rev notes
+    pack-objects pack-refs prune pull push range-diff read-tree rebase reflog refs remote repack replace replay
+    request-pull rerere reset restore rev-list rev-parse revert rm send-email shortlog show show-branch show-ref
+    sparse-checkout stash status stripspace submodule switch symbolic-ref tag update-index update-ref var
+    verify-commit verify-pack verify-tag version whatchanged worktree write-tree""".split()  # noqa: SIM905
+)
+# How deep the guards follow code inside code, such as a shell alias that runs another
+NESTING = 3
+
+
+class GitCall(NamedTuple):
+    """One git command in a shell command's words."""
+
+    sub: str  # what git runs: the subcommand, the command an alias stands for, or "!<code>" for a shell alias
+    args: list[Word]  # the words after the subcommand, an alias's own words first
+    plain: bool  # `git <subcommand>` as a command of its own: only VAR=value before git, no option, all on one line
+
+
+def git_alias(name: str, configs: list[str]) -> str | None:
+    """What the git alias `name` stands for, from a `-c alias.<name>=...` option or from git's config."""
+    key = f"alias.{name}".lower()
+    for config in configs:
+        option, _, value = config.partition("=")
+        if option.lower() == key:
+            return value
+    if not re.fullmatch(r"[A-Za-z][\w-]*", name):
+        return None
+    return git("config", "--get", f"alias.{name}").strip() or None
+
+
+def git_calls(text: str) -> list[GitCall]:
+    """The git commands in one command's words, wherever `git` stands: after a wrapper such as `time`, in a group,
+    or after git's own options. An alias is resolved, so `git ci` is a commit when `ci` stands for commit."""
+    found = shell_words(text)
+    calls: list[GitCall] = []
+    for k, word in enumerate(found):
+        if word.op or (word.text != "git" and not word.text.endswith("/git")):
+            continue
+        i, configs = k + 1, []
+        while i < len(found) and not found[i].op and found[i].text.startswith("-"):
+            if found[i].text in GIT_OPTIONS_WITH_VALUE:
+                if found[i].text == "-c" and i + 1 < len(found):
+                    configs.append(found[i + 1].text)
+                i += 1
+            i += 1
+        if i >= len(found) or found[i].op:
+            continue
+        sub, args = found[i].text, found[i + 1 :]
+        alias = None if sub in GIT_BUILTINS else git_alias(sub, configs)
+        if alias and alias.startswith("!"):
+            calls.append(GitCall(alias, args, plain=False))
+            continue
+        if alias and (expanded := shell_words(alias)):
+            sub, args = expanded[0].text, [*expanded[1:], *args]
+        plain = (
+            word.text == "git"
+            and i == k + 1
+            and alias is None
+            and all(not w.op and ENV_ASSIGNMENT.fullmatch(w.text) for w in found[:k])
+            and found[i].line == found[0].line
+        )
+        calls.append(GitCall(sub, args, plain))
+    return calls
+
+
+def runs_commit(text: str, depth: int = 0) -> bool:
+    """Whether one command runs `git commit`: directly, through an alias, or in a shell alias's code."""
+    for call in git_calls(text):
+        if call.sub == "commit":
+            return True
+        if call.sub.startswith("!") and depth < NESTING and runs_commit(call.sub[1:], depth + 1):
+            return True
+    return False
+
+
+# Short options of git commit that take a value: the rest of their group, or the next word
+COMMIT_VALUE_FLAGS = "mFCct"
+COMMIT_LONG_WITH_VALUE = frozenset(
+    (
+        "--message",
+        "--file",
+        "--author",
+        "--date",
+        "--cleanup",
+        "--fixup",
+        "--squash",
+        "--trailer",
+        "--template",
+        "--reuse-message",
+        "--reedit-message",
+        "--pathspec-from-file",
+    )
+)
+NO_VERIFY = "Never skip the git hooks: -n and --no-verify, also shortened or in a group such as -anm, skip them."
+AMEND = "Don't amend, also shortened as --am: each task is one new commit through the gate."
+
+
+def commit_flag_problems(args: list[str]) -> list[str]:
+    """What in `git commit`'s arguments skips the hooks or amends: -n, alone or in a group of short options, and
+    --no-verify and --amend, also shortened as git allows. An option's value, such as a message, is no option."""
+    problems: list[str] = []
+    i = 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if arg == "--":
+            break
+        if arg.startswith("--"):
+            name = arg.partition("=")[0]
+            if len(name) >= len("--no-veri") and "--no-verify".startswith(name):
+                problems.append(NO_VERIFY)
+            elif len(name) >= len("--am") and "--amend".startswith(name):
+                problems.append(AMEND)
+            elif name in COMMIT_LONG_WITH_VALUE and "=" not in arg:
+                i += 1
+        elif arg.startswith("-"):
+            for pos in range(1, len(arg)):
+                if arg[pos] == "n":
+                    problems.append(NO_VERIFY)
+                    break
+                if arg[pos] in COMMIT_VALUE_FLAGS:
+                    if pos == len(arg) - 1:
+                        i += 1
+                    break
+                if arg[pos] in "uS":  # an optional value, only ever attached
+                    break
+    return problems
 
 
 # --- git -----------------------------------------------------------------------------------

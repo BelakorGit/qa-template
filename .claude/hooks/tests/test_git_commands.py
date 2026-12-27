@@ -1,0 +1,122 @@
+"""bash_guard and the commit gate read a command as the shell would run it: git's own words, line continuations
+joined, and redirections found wherever they stand.
+
+The commit gate runs only for a command that Claude Code sees as `git commit` (its `if` in settings.json), so a
+commit has to look like one: bash_guard refuses every other way to make one.
+"""
+
+from __future__ import annotations
+
+import pytest
+from conftest import Repo, decision, git
+
+MESSAGE = "'feat(calc): add numbers [P1-01]'"
+
+REFUSED = {
+    # A commit the gate's `if` might not see
+    "commit-on-a-continued-line": "git \\\n    commit -m 'x [P1-01]'",
+    "variable-split-from-git": "GIT_AUTHOR_NAME=x \\\ngit commit -m 'x [P1-01]'",
+    "git-option-before-commit": "git -c user.name=Test commit -m 'x [P1-01]'",
+    "work-tree-before-commit": "git -C . commit -m 'x [P1-01]'",
+    "full-path-to-git": "/usr/bin/git commit -m 'x [P1-01]'",
+    "after-a-wrapper": "time git commit -m 'x [P1-01]'",
+    "after-env": "env GIT_AUTHOR_NAME=x git commit -m 'x [P1-01]'",
+    "in-a-subshell": "(git commit -m 'x [P1-01]')",
+    "in-a-group": "{ git commit -m 'x [P1-01]'; }",
+    "in-a-command-substitution": "echo \"$(git commit -m 'x [P1-01]')\"",
+    "in-backquotes": "echo `git commit -m 'x [P1-01]'`",
+    "in-a-shell-heredoc": "bash <<'EOF'\ngit commit -m 'x [P1-01]'\nEOF",
+    "in-python-code": "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['git', 'commit', '-m', 'x'])\nEOF",
+    "through-an-alias-on-the-command-line": "git -c alias.ci=commit ci -m 'x [P1-01]'",
+    # -n and --amend where a pattern couldn't see them
+    "n-after-a-redirect-that-overwrites": "git commit -m 'x [P1-01]' >|/tmp/out.txt -n",
+    "n-after-a-redirect-of-both-outputs": "git commit -m 'x [P1-01]' &>/tmp/out.txt -n",
+    "amend-shortened": "git commit --am -m 'x [P1-01]'",
+    "amend-shortened-less": "git commit --amen -m 'x [P1-01]'",
+    # Commands that make or rewrite commits without the pre-commit hook (policy.toml git_refused)
+    "cherry-pick": "git cherry-pick abc1234",
+    "revert": "git revert --no-edit HEAD",
+    "am": "git am < /tmp/patches.mbox",
+    "commit-tree": "git commit-tree HEAD^{tree} -p HEAD -m x",
+    "rebase": "git rebase main",
+    # A two-word rule split by a line continuation
+    "git-apply-on-a-continued-line": "git \\\napply /tmp/change.patch",
+    # Redirections that write a protected file
+    "overwrite-a-task-file": "echo x >| docs/progress/tasks/P1-01.md",
+    "both-outputs-to-a-task-file": "echo x &> docs/progress/tasks/P1-01.md",
+    "errors-to-a-task-file": "echo x 2> docs/progress/tasks/P1-01.md",
+    "append-to-pyproject-after-a-descriptor": "echo '[tool.pytest]' 1>> pyproject.toml",
+    "both-outputs-to-a-file": "echo x >&pyproject.toml",
+    "a-redirection-in-a-substitution": 'echo "$(echo x > docs/progress/tasks/P1-01.md)"',
+}
+
+ALLOWED = {
+    "log-n-on-the-next-line": "git commit -m 'x [P1-01]'\ngit log -n 5",
+    "log-grep-commit": "git log --grep commit -n 5",
+    "a-note-that-names-commit": "echo 'git hooks run before each commit' >> /tmp/notes.md",
+    "a-message-that-names-n": "git commit -m 'refuse git commit -n [P1-01]'",
+    "a-hash-in-the-message": "git commit -m 'fix#1 [P1-01]'",
+    "a-redirect-that-overwrites": "git commit -m 'x [P1-01]' >|/tmp/out.txt",
+    "a-body-on-a-continued-line": "git commit -m 'x [P1-01]' \\\n  -m 'body'",
+    "a-variable-before-git": "GIT_AUTHOR_NAME=x git commit -m 'x [P1-01]'",
+    "stage-then-commit": "git add -A && git commit -m 'x [P1-01]'",
+    "a-git-option-before-log": "git -c core.quotepath=false log -1",
+    "git-help": "git help commit",
+    "python-that-reads-the-log": (
+        "python3 - <<'EOF'\nimport subprocess\n"
+        "log = subprocess.run(['git', 'log', '--format=%H'], capture_output=True, text=True).stdout\n"
+        "for commit in log.split():\n    print(commit)\nEOF"
+    ),
+    "errors-copied-to-output": "uv run pytest tests -q 2>&1 | tail -5",
+    "errors-to-a-scratch-file": "uv run pytest tests -q 2> /tmp/errors.txt",
+    "a-greater-than-sign-in-quotes": "echo 'a > docs/progress/tasks/P1-01.md'",
+}
+
+
+@pytest.mark.parametrize("command", REFUSED.values(), ids=list(REFUSED))
+def test_refused(repo: Repo, command: str) -> None:
+    assert decision(repo.bash(command)) == "deny", command
+
+
+@pytest.mark.parametrize("command", ALLOWED.values(), ids=list(ALLOWED))
+def test_allowed(repo: Repo, command: str) -> None:
+    assert decision(repo.bash(command)) is None, command
+
+
+def test_a_commit_through_an_alias_in_gits_config_is_refused(repo: Repo) -> None:
+    git(repo.root, "config", "alias.ci", "commit")
+    git(repo.root, "config", "alias.save", "!git commit -m wip")
+    assert decision(repo.bash("git ci -m 'x [P1-01]'")) == "deny"
+    assert decision(repo.bash("git save")) == "deny"
+    assert decision(repo.bash("git -c alias.lg=log lg -1")) is None
+
+
+def _staged_change(repo: Repo) -> None:
+    """A change the gate would refuse: the plan isn't approved and nothing was verified."""
+    repo.write("pkg/calc.py", "def add(a, b):\n    return a + b\n")
+    git(repo.root, "add", "-A")
+
+
+def test_the_gate_sees_a_commit_split_over_lines(repo: Repo) -> None:
+    _staged_change(repo)
+    assert decision(repo.gate(f"git commit -m {MESSAGE}")) == "deny"
+    assert decision(repo.gate(f"git \\\n    commit -m {MESSAGE}")) == "deny"
+
+
+def test_the_gate_sees_a_commit_through_an_alias(repo: Repo) -> None:
+    _staged_change(repo)
+    git(repo.root, "config", "alias.ci", "commit")
+    assert decision(repo.gate(f"git ci -m {MESSAGE}")) == "deny"
+
+
+def test_the_gate_ignores_commands_that_only_name_a_commit(repo: Repo) -> None:
+    _staged_change(repo)
+    for command in ("echo 'git hooks run before each commit' >> /tmp/notes.md", "git log --grep commit -n 5"):
+        assert decision(repo.gate(command)) is None, command
+
+
+def test_the_gate_reads_a_message_in_a_group_of_options(ready: Repo) -> None:
+    """-am stages the tracked changes and takes the message: the gate reads it as the subject."""
+    assert decision(ready.gate(f"git commit -am {MESSAGE}")) is None
+    assert decision(ready.gate(f"git commit -uno -m {MESSAGE}")) is None
+    assert decision(ready.gate(f"git commit -anm {MESSAGE}")) == "deny"
