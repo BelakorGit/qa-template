@@ -55,7 +55,8 @@ class Repo:
 
     def hook(self, script: str, event: dict[str, Any], *args: str, **extra_env: str) -> dict[str, Any]:
         env = {
-            **os.environ,
+            # The devcontainer points this at its own tools; a throwaway repository has its own .venv or none.
+            **{k: v for k, v in os.environ.items() if k != "UV_PROJECT_ENVIRONMENT"},
             "CLAUDE_PROJECT_DIR": str(self.root),
             "PYTHONDONTWRITEBYTECODE": "1",
             "QA_BUILDER_PYTEST": f"{sys.executable} -m pytest -p no:qakit",

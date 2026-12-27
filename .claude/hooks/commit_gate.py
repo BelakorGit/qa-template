@@ -23,6 +23,7 @@ from _lib import (
     decide,
     file_at,
     git,
+    git_calls,
     has_head,
     is_approved,
     is_test_path,
@@ -38,6 +39,7 @@ from _lib import (
     sandbox_standins,
     snapshot,
     split_shell,
+    staged_standins,
     test_signature,
     weakened,
 )
@@ -120,11 +122,11 @@ def parse_commit(segment: str) -> tuple[str | None, bool, list[str]]:
 
 def unstaged_paths(stage_all: bool) -> list[str]:
     found = []
-    standins = set(sandbox_standins())
+    standins, staged = set(sandbox_standins()), set(staged_standins())
     for line in git("status", "--porcelain", "--untracked-files=all").splitlines():
         xy, path = line[:2], line[3:]
-        if xy == "??" and path in standins:
-            continue
+        if (xy == "??" and path in standins) or path in staged:
+            continue  # a staged stand-in has its own message, with the opposite advice
         if xy == "??" or (xy[1] not in " ?" and not stage_all):
             found.append(path)
     return found
@@ -152,9 +154,20 @@ def gate(
     tid = match.group("task")
     if not load_task(tid):
         return [*problems, f"There is no task file docs/progress/tasks/{tid}.md."]
-    if not staged_by_command and (missing := unstaged_paths(stage_all)):
+    if staged := staged_standins():
         problems.append(
-            "Stage every change first (`git add -A`): one task, one commit. Not staged: " + ", ".join(missing[:5])
+            "Empty placeholders of the sandbox are staged; they are no part of the task. "
+            f"Unstage them: `git reset -- {' '.join(staged)}`"
+        )
+    if staged_by_command:
+        problems.append(
+            "Run `git add` and `git commit` as two commands: the gate runs before the command, so it can't see what "
+            "that `git add` will stage."
+        )
+    elif missing := unstaged_paths(stage_all):
+        problems.append(
+            "Stage every change first, by name (`git add <file> ...`; `git add -A` trips over the sandbox's "
+            "placeholders): one task, one commit. Not staged: " + ", ".join(missing[:5])
         )
     status = str((load_task(tid) or {}).get("status", "")).strip()
     if (row := plan_status(tid)) and (row == "done") != (status == "done"):
@@ -236,7 +249,8 @@ def main() -> None:
     command = join_continuations((read_event().get("tool_input") or {}).get("command", ""))
     staged_by_command = False
     for part in (head for head, _body, _sep in split_shell(command)[0]):
-        if re.match(r"git\s+add\s+(-A|--all|\.)(\s|$)", part):
+        # Not seen: an add inside `sh -c '...'` or a shell alias (`!git add`). This check catches a habit, not a trick.
+        if any(call.sub in ("add", "stage") for call in git_calls(part)):
             staged_by_command = True
         if runs_commit(part):  # git's words, not text that only mentions git and commit
             message, stage_all, cmd_problems = parse_commit(part)

@@ -1,0 +1,18 @@
+{
+  "name": "qa-template",
+  "build": {
+    "dockerfile": "../docker/Dockerfile",
+    "context": ".."
+  },
+  "remoteUser": "pwuser",
+  "init": true,
+  "runArgs": ["--ipc=host"],
+  "containerEnv": {
+    "QA_TEMPLATE_DEVCONTAINER": "1",
+    "UV_PROJECT_ENVIRONMENT": "/home/pwuser/qa-template/.venv"
+  },
+  "remoteEnv": {
+    "PATH": "${containerEnv:PATH}:/home/pwuser/qa-template/.venv/bin"
+  },
+  "postCreateCommand": "just setup"
+}

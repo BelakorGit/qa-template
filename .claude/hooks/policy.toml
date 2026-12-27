@@ -8,7 +8,10 @@
 guardrails = [".claude/**", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "docs/blueprint/**",
               ".github/**", "**/ruff.toml", "pyrightconfig.json", ".pre-commit-config.yaml", "prek.toml",
               "**/pytest.ini", "**/.pytest.ini", "**/tox.ini", "**/setup.cfg",
-              ".gitleaks.toml", ".gitleaksignore", "tools/gitleaks.py"]
+              ".gitleaks.toml", ".gitleaksignore", "tools/gitleaks.py",
+              # These run on a person's own machine: the script outside the sandbox, and a devcontainer's
+              # initializeCommand when the container opens.
+              "docker/check.sh", ".devcontainer/**", ".devcontainer.json"]
 # pyproject.toml tables that define green; an edit that changes one asks a person
 green_tables = ["tool.ruff", "tool.pyright", "tool.pytest", "tool.importlinter", "tool.coverage",
                 "tool.mutmut", "tool.deptry"]
@@ -34,7 +37,8 @@ security_paths = [".claude/**", ".github/**", "justfile", "pyproject.toml", "doc
                   "packages/qakit/src/qakit/config/**", "packages/qakit/src/qakit/observability/**",
                   "packages/qakit/src/qakit/defects/**", "config/ai.yaml", "config/pentest-scope.yaml",
                   "**/*secret*", "**/*token*", "**/*auth*", ".pre-commit-config.yaml", "prek.toml",
-                  ".gitleaks.toml", ".gitleaksignore", "tools/gitleaks.py"]
+                  ".gitleaks.toml", ".gitleaksignore", "tools/gitleaks.py", ".dockerignore",
+                  ".devcontainer/**", ".devcontainer.json"]
 
 [review]
 max_rounds = 2
@@ -77,7 +81,7 @@ why = "A skip or xfail names its ticket in the reason, such as BUG-123 (section 
 protected = [".claude/", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "docs/blueprint/",
              ".github/", "docs/progress/tasks/", "pyproject.toml", ".git/", "pytest.ini", ".pytest.ini",
              "tox.ini", "setup.cfg", ".pre-commit-config.yaml", "prek.toml", ".gitleaks.toml",
-             ".gitleaksignore", "tools/gitleaks.py"]
+             ".gitleaksignore", "tools/gitleaks.py", "docker/check.sh", ".devcontainer/", ".devcontainer.json"]
 write_commands = ['\bsed\b.*\s-i', '\bperl\b.*\s-\w*i', '\b(cp|mv|rm|rmdir|truncate|ln|chmod|chown|touch|install|dd|tee|unlink)\b',
                   '\bpython3?\b.*\s-c\b', '\bgit\s+(checkout|restore|rm|mv)\b']
 # Code run by an interpreter from the command line, a heredoc or stdin; it may not touch the

@@ -45,6 +45,7 @@ from _lib import (
     parse_front_matter,
     plan_status,
     policy,
+    project_environment,
     required_reviewers,
     snapshot,
 )
@@ -60,7 +61,7 @@ def run(cmd: list[str]) -> subprocess.CompletedProcess[str]:
 def tool(name: str) -> str | None:
     if name in os.environ.get("QA_BUILDER_SKIP_TOOLS", "").split(","):
         return None
-    local = ROOT / ".venv" / "bin" / name
+    local = project_environment() / "bin" / name
     return str(local) if local.exists() else shutil.which(name)
 
 
@@ -79,7 +80,11 @@ def static(files: list[str]) -> list[str]:
             if res.returncode:
                 problems.append(f"ruff {args[0]}: " + (res.stdout + res.stderr).strip()[:2000])
     if pyright := tool("pyright"):
-        res = run([pyright, *files])
+        # pyproject.toml points pyright at the checkout's .venv; only --venvpath wins over that. It changes the parent
+        # folder and not the name, so the environment itself must be called .venv, as the devcontainer's is.
+        elsewhere = os.environ.get("UV_PROJECT_ENVIRONMENT")
+        where = ["--venvpath", str(project_environment().parent)] if elsewhere else []
+        res = run([pyright, *where, *files])
         if res.returncode:
             problems.append("pyright: " + res.stdout.strip()[-2000:])
     return problems

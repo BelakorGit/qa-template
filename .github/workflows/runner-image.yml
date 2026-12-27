@@ -1,0 +1,48 @@
+# Builds the runner image and proves it with docker/check.sh (section 16). It pushes no image. Generated projects keep
+# this file with the rest of .github/, as they build their own image.
+name: runner-image
+on:
+  pull_request:
+    paths:
+      - "docker/**"
+      - ".dockerignore"
+      - "tools/gitleaks.py"
+      - "package.json"
+      - "package-lock.json"
+      - ".npmrc"
+      - ".python-version"
+      - ".github/workflows/runner-image.yml"
+  push:
+    branches: [main]
+    paths:
+      - "docker/**"
+      - ".dockerignore"
+      - "tools/gitleaks.py"
+      - "package.json"
+      - "package-lock.json"
+      - ".npmrc"
+      - ".python-version"
+      - ".github/workflows/runner-image.yml"
+permissions:
+  contents: read
+concurrency:
+  # A run on main gets a group of its own: in a shared one, GitHub drops a waiting run when a newer one queues.
+  group: runner-image-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    timeout-minutes: 20
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      # Only here, in CI's own checkout: check.sh also runs on people's machines, where such files are real.
+      - name: Plant dummy credential files, which must stay out of the build context
+        run: |
+          mkdir -p secrets
+          echo dummy > .env
+          echo dummy > .env.local
+          echo dummy > secrets/dummy.txt
+      - name: Build the image and check it
+        run: bash docker/check.sh
