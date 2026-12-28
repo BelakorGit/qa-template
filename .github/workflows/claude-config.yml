@@ -21,4 +21,4 @@ jobs:
       - name: Install just
         run: uv tool install rust-just
       - name: Hook tests, kit lint and task files
-        run: just check
+        run: just check-kit
