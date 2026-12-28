@@ -1,29 +1,59 @@
 # QA template: rules for every coding agent
 
-This repository builds a Python test-automation template: pytest, Playwright, Allure 3 and
-plugins that delete cleanly. The design is docs/blueprint/ (start at README.md).
+This repository holds a Python test-automation framework and its tests: pytest, Playwright, Allure 3 and
+plugins that delete cleanly.
+
+## Commands
+- `just setup`: first run. `just sync`: after adding or deleting a plugin folder.
+- `just test ui -m smoke`: the tests of one type, with any pytest arguments. `just test`: all of tests/.
+- `just fix`: ruff's fixes and formatting. `just check`: every check.
+- `just report`: build and open the Allure report. `just doctor`: check that the settings load.
 
 ## Ground rules
 - Dependencies point one way: tests -> sut -> qakit. Plugins import only `qakit.api`, and
-  qakit never names a plugin or imports a cloud, AI or load-testing SDK (sections 2 and 4).
+  qakit never names a plugin or imports a cloud, AI or load-testing SDK.
 - Every optional capability is one folder that registers itself through entry points;
-  deleting it leaves the build green (section 6).
-- Tests own their data, pass in any order and in parallel, and wait on state, never on time:
-  no `time.sleep`, no `wait_for_timeout`, no XPath, no test-ordering plugins (sections 8 and 9).
+  deleting it leaves the build green.
 - Settings are typed pydantic models. Secrets are `SecretStr` or `secret://` references and
-  never appear in code, logs or Git (section 7).
-- AI never decides whether a deterministic test passes (ADR 0008).
+  never appear in code, logs or Git.
+- AI never decides whether a deterministic test passes.
+
+## Conventions
+- Page objects and component objects (`sut/<app>/pages`, `components`) hold locators and actions, and wait until they
+  are ready. Flows (`sut/<app>/flows`) hold business steps. Service objects (`sut/<app>/api`) hold typed API calls.
+- Tests assert; page objects never do.
+- Tests own their data: create it through the API, then open the page. They pass in any order and in parallel.
+- Locators, in order of preference: role, label or placeholder, `data-testid`, text, scoped CSS.
+- URLs, accounts and timeouts come from settings.
+
+## Definition of done
+- `just check` passes.
+- A new or changed test fails without the change it covers, and passes three times in a row with it.
+- The diff holds no secret, and no skipped test without a ticket in its reason.
+
+## Banned patterns
+| Never | Do this instead |
+| --- | --- |
+| `time.sleep`, `wait_for_timeout` | Wait on state: `expect(...)`, `eventually()` |
+| XPath, locators by position | Role, label or `data-testid` locators |
+| Business assertions in page objects | Assert in the test |
+| Tests that need an order or share data, ordering plugins | Arrange through the API, with unique names |
+| Hard-coded URLs, credentials or environment checks | Settings and markers |
+| Raw HTTP or cloud SDK calls in tests | Service objects and ports |
+| Blanket retries | `flaky` with `only_rerun`, or quarantine with a ticket |
+| A catch-all `conftest.py` | Small plugin modules with focused fixtures |
 
 <!-- builder-only:start (Copier strips this block from generated projects) -->
 ## Building the template
+- This repository builds the template. The design is docs/blueprint/ (start at README.md). The rules above come from
+  its sections 2, 4, 6, 7, 8, 9, 14 and 17, and from ADR 0008.
 - The work plan is docs/progress/PLAN.md: one task per session, one commit per task.
 - Done is decided by scripts, not by the agent: `just verify` passes for the exact diff, the
   reviews in REVIEW.md find no blocker or major, and the commit gate accepts the commit.
 - Agents without Claude Code hooks run the same gate by hand before committing:
   `just verify`, then `python3 .claude/hooks/commit_gate.py --check "<commit message>"`.
 - Commit messages: `<type>(<scope>): <summary> [<task id>]`, e.g. `feat(kernel): settings sources [P0-04]`.
+- `just check-fast`: format, lint and types on changed files. `just verify`: static checks and the task's tests.
+  `just verify red`: new tests fail before the code exists.
+- `just check-kit`: the builder kit's checks alone. `just hooks-test`: only its tests.
 <!-- builder-only:end -->
-
-## Commands
-- `just setup`, `just check-fast`, `just verify`, `just check`
-- Phase 0 adds the product recipes from section 14 (sync, test, new, record, debug and the rest).

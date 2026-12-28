@@ -19,7 +19,9 @@ disagree, stop and propose an ADR with /new-adr; never deviate silently.
 - just check-fast: format, lint and types on changed files, in seconds
 - just verify: static checks, then the task's tests three times in random order
 - just verify red: proves the test-writer's new tests fail before the code exists
-- just check: what CI runs
+- just check: every check, the product's and the builder kit's. It takes minutes, so run it in the
+  background, or in parts: just check-product and just check-kit
+- just check-kit: the builder kit's checks alone, which the claude-config workflow runs
 - uv add needs a person; new dependencies follow the cooldown in section 22
 
 ## Review findings
