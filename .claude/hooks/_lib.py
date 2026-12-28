@@ -818,7 +818,9 @@ def task_problem() -> str | None:
     """Why nothing may be filed or checked under the active task now, or None.
 
     P0-09's test snapshot and red run were filed under P0-08: the message that started P0-09 didn't
-    begin with /implement-task, so the active task stayed on one that was already done.
+    begin with /implement-task, so the active task stayed on one that was already done. A committed task
+    stays open on its own branch, task/<id>, until the person merges it: when its pull request's CI fails,
+    /fix-ci fixes it there with the same records, tests and reviewers.
     """
     tid, named = active_task(), branch_task()
     if named and named != tid:
@@ -831,7 +833,7 @@ def task_problem() -> str | None:
             f"The branch is {branch()}, but the active task is {tid or 'none'}, so nothing is filed or checked. "
             f"{switch} makes {named} the active task by {START_TASK.format(named)}."
         )
-    if tid and done_at_head(tid):
+    if tid and named != tid and done_at_head(tid):
         return (
             f"{tid} is done and committed, so nothing more is filed or checked under it. The person starts "
             f"the next task by {START_TASK.format('<id>')}."

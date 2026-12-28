@@ -4,7 +4,8 @@ P0-09 began with a message that didn't start with /implement-task, so Claude Cod
 prompt hook's switch. The active task stayed P0-08, which was done, and P0-09's test snapshot and red run were
 filed under P0-08. Now the typed command switches the task when it expands, a misplaced command is refused, a
 done task can't become active again, and nothing is filed or checked while the branch is for another task or the
-active one is already committed.
+active one is already committed. On its own branch a committed task stays open, so /fix-ci can fix a red CI run
+on its pull request.
 """
 
 from __future__ import annotations
@@ -127,6 +128,27 @@ def test_nothing_is_filed_under_a_task_that_is_committed(repo: Repo) -> None:
     assert '"status":"fail"' in repo.stdout
     context = repo.hook("session_context.py", {"hook_event_name": "SessionStart", "source": "startup"})
     assert "P1-01 is done and committed" in context["hookSpecificOutput"]["additionalContext"]
+
+
+def test_a_committed_task_is_still_fixed_on_its_own_branch(repo: Repo) -> None:
+    """P0-12 can only meet the Windows job on its pull request: a red CI run is fixed on task/<id> after the commit."""
+    repo.prompt("/implement-task P1-01")
+    git(repo.root, "switch", "-q", "-c", "task/P1-01")
+    mark_done(repo, commit=True)
+    for agent in ("verifier", "test-writer", "code-reviewer"):
+        assert spawn(repo, agent) == {}, agent
+    assert repo.subagent("code-reviewer", PASS) == {}
+    assert list((repo.root / ".claude/state/records").glob("*/code-reviewer.json"))
+    repo.hook("checks.py", {}, "verify", "green")
+    assert "done and committed" not in repo.stdout
+    assert '"task":"P1-01"' in repo.stdout
+    context = repo.hook("session_context.py", {"hook_event_name": "SessionStart", "source": "startup"})
+    assert "run /fix-ci on this branch" in context["hookSpecificOutput"]["additionalContext"]
+    # The task still can't be started again, and once it is merged and the person is on main, nothing is filed.
+    assert repo.prompt("/implement-task P1-01")["decision"] == "block"
+    git(repo.root, "switch", "-q", "work")
+    git(repo.root, "merge", "-q", "--ff-only", "task/P1-01")
+    assert decision(spawn(repo, "code-reviewer")) == "deny"
 
 
 def test_a_task_marked_done_but_not_committed_still_files(repo: Repo) -> None:
