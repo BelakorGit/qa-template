@@ -1,10 +1,18 @@
 """The typed settings of a run, built from layered sources (blueprint section 7)."""
 
-from typing import Any, Literal
+import json
+import tomllib
+from collections.abc import Collection, Mapping
+from contextvars import ContextVar
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Literal, NamedTuple, cast
 
 from pydantic import BaseModel, ConfigDict, HttpUrl, ValidationError, field_validator
 from pydantic_settings import (
     BaseSettings,
+    DotEnvSettingsSource,
+    EnvSettingsSource,
     PydanticBaseSettingsSource,
     SettingsConfigDict,
     SettingsError,
@@ -18,9 +26,31 @@ ENV_PREFIX = "QAKIT__"
 ENV_DELIMITER = "__"
 DEFAULT_ENV = "local"
 
+_ABSENT = object()
+
 
 class ConfigError(Exception):
-    """Settings are missing or invalid. The message names each variable to set and never quotes a value."""
+    """Settings are missing or invalid. The message names each variable to set, or file to fix, and quotes no value."""
+
+
+class Layer(NamedTuple):
+    """One source of the settings, with the name `qakit config show` gives it."""
+
+    label: str
+    source: PydanticBaseSettingsSource
+
+
+@dataclass
+class _Load:
+    """One load in progress: the folder its files are in, and the layers it read, highest priority first."""
+
+    project: Path = Path()
+    layers: tuple[Layer, ...] = ()
+
+
+# pydantic-settings calls settings_customise_sources itself, with fixed arguments, so the folder goes in and the layers
+# come out this way. Unset, as in a direct Settings() call, the project is the working directory.
+_current_load: ContextVar[_Load | None] = ContextVar("qakit_settings_load", default=None)
 
 
 class AppEndpoints(BaseModel):
@@ -77,26 +107,26 @@ class Settings(BaseSettings):
         file_secret_settings: PydanticBaseSettingsSource,
     ) -> tuple[PydanticBaseSettingsSource, ...]:
         """The section 7 order: the first source has the highest priority."""
-        explicit = (init_settings, env_settings, dotenv_settings)
-        chosen = selected_env(*explicit)
-        files = ["config/base.toml", f"config/envs/{chosen or DEFAULT_ENV}.toml"]
-        toml = TomlConfigSettingsSource(settings_cls, toml_file=files, deep_merge=True)
-        lower = (*plugin_secret_sources(settings_cls), toml)
-        if chosen is None and selected_env(*lower) not in (None, DEFAULT_ENV):
-            # These sources are read after the file is picked, so the run would get another environment's flags.
-            raise ConfigError(
-                f"{_variable('env')}: set it here, in .env or as an option, not in TOML or a secret store"
-            )
-        return (*explicit, *lower)
+        load = _current_load.get() or _Load()
+        load.layers = _layers(settings_cls, load.project, init_settings, env_settings, dotenv_settings)
+        return tuple(layer.source for layer in load.layers)
 
 
-def load_settings(**overrides: Any) -> Settings:
-    """Build the settings; `overrides` are the command-line options and beat every other source.
+def load_settings(project: Path = Path(), /, **overrides: Any) -> Settings:
+    """Build the settings of the project folder; `overrides` are the command-line options and beat every other source.
 
-    Raises ConfigError with one line per problem, each starting with the variable to set.
+    Raises ConfigError with one line per problem, each starting with the variable to set or the file to fix.
     """
+    return load_with_layers(project, **overrides)[0]
+
+
+def load_with_layers(project: Path = Path(), /, **overrides: Any) -> tuple[Settings, tuple[Layer, ...]]:
+    """Like `load_settings`, and also returns the layers the settings were read from, for `origins`."""
+    load = _Load(project)
+    token = _current_load.set(load)
     try:
-        return Settings(**overrides)
+        # In a dict, since pyright doesn't see pydantic-settings' own arguments on a subclass.
+        return Settings(**{"_env_file": project / ".env"}, **overrides), load.layers
     except ValidationError as error:
         problems = [
             f"{_variable(*problem['loc'])}: {problem['msg']}"
@@ -106,8 +136,97 @@ def load_settings(**overrides: Any) -> Settings:
         # The library names the field only in its message: error parsing value for field "apps" from source ...
         fields = [name for name in Settings.model_fields if f'field "{name}"' in str(error)]
         problems = [f"{_variable(*fields)}: not valid JSON"]
+    except UnicodeDecodeError:  # only .env is left: _toml_source reports the TOML files
+        problems = [".env: not UTF-8 text"]
+    finally:
+        _current_load.reset(token)
     # Raised out here so that the library's error, which can hold the raw value, isn't kept as __context__.
     raise ConfigError("\n".join(problems))
+
+
+def origins(layers: Collection[Layer], paths: Collection[tuple[str, ...]]) -> dict[tuple[str, ...], str]:
+    """Where the value at each path came from: the label of the highest layer that has it, or `default`.
+
+    For a value from the environment or .env the label is followed by the variables that hold it.
+    """
+    supplied = [(layer, layer.source()) for layer in layers]
+    return {path: _origin(supplied, path) for path in paths}
+
+
+def _origin(supplied: list[tuple[Layer, dict[str, Any]]], path: tuple[str, ...]) -> str:
+    for layer, values in supplied:
+        kept = _value_at(values, path)
+        if kept is not _ABSENT:
+            variables = _variables_holding(layer.source, path, kept)
+            return f"{layer.label}: {', '.join(variables)}" if variables else layer.label
+    return "default"
+
+
+def _variables_holding(source: PydanticBaseSettingsSource, path: tuple[str, ...], kept: object) -> list[str]:
+    """The variables that cover `path` and whose own value is the one the source kept.
+
+    Two can set the same path, one directly and one inside its JSON, and their order decides which value is kept.
+    """
+    if type(source) not in (EnvSettingsSource, DotEnvSettingsSource):  # the cloud stores have subclasses of the first
+        return []
+    env_vars = cast("EnvSettingsSource", source).env_vars
+    found: list[str] = []
+    for length in range(len(path), 0, -1):
+        name = _variable(*path[:length])
+        text = env_vars.get(name.lower())
+        if text is None:
+            continue
+        rest = path[length:]
+        if (not rest and text == kept) or _value_at(_from_json(text), rest) == kept:
+            found.append(name)
+    return found
+
+
+def _from_json(text: str) -> object:
+    try:
+        return json.loads(text)
+    except ValueError:
+        return _ABSENT
+
+
+def _value_at(values: object, path: tuple[str, ...]) -> object:
+    for part in path:
+        if not isinstance(values, Mapping) or part not in values:
+            return _ABSENT
+        values = cast("Mapping[str, object]", values)[part]
+    return values
+
+
+def _layers(
+    settings_cls: type[BaseSettings],
+    project: Path,
+    options: PydanticBaseSettingsSource,
+    environment: PydanticBaseSettingsSource,
+    dotenv: PydanticBaseSettingsSource,
+) -> tuple[Layer, ...]:
+    """The one list of sources: the settings are read from it, and `qakit config show` explains them with it."""
+    explicit = (Layer("option", options), Layer("environment", environment), Layer(".env", dotenv))
+    chosen = selected_env(*(layer.source for layer in explicit))
+    files = (f"config/envs/{chosen or DEFAULT_ENV}.toml", "config/base.toml")
+    lower = (
+        *(Layer(f"secret store {type(source).__name__}", source) for source in plugin_secret_sources(settings_cls)),
+        *(Layer(name, _toml_source(settings_cls, project, name)) for name in files),
+    )
+    if chosen is None and selected_env(*(layer.source for layer in lower)) not in (None, DEFAULT_ENV):
+        # These sources are read after the file is picked, so the run would get another environment's flags.
+        raise ConfigError(f"{_variable('env')}: set it here, in .env or as an option, not in TOML or a secret store")
+    return (*explicit, *lower)
+
+
+def _toml_source(settings_cls: type[BaseSettings], project: Path, name: str) -> TomlConfigSettingsSource:
+    try:
+        return TomlConfigSettingsSource(settings_cls, toml_file=project / name)
+    except tomllib.TOMLDecodeError as error:
+        problem = f"not valid TOML: {error}"
+    except UnicodeDecodeError:
+        problem = "not UTF-8 text"
+    # Raised out here so that the library's error, which holds the file's text, isn't kept as __context__.
+    raise ConfigError(f"{name}: {problem}")
 
 
 def _variable(*loc: int | str) -> str:

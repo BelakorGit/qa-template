@@ -42,7 +42,7 @@ Exit gate: `just check` green in CI; `qakit doctor` passes.
 | [P0-07](tasks/P0-07.md) | Allure 3 baseline and the @step decorator | P0-06 | claude | done |
 | [P0-08](tasks/P0-08.md) | prek git hooks | P0-07 | claude | done |
 | [P0-09](tasks/P0-09.md) | Runner image and devcontainer | P0-08 | claude | done |
-| [P0-10](tasks/P0-10.md) | qakit command line, doctor and config show | P0-09 | claude | todo |
+| [P0-10](tasks/P0-10.md) | qakit command line, doctor and config show | P0-09 | claude | done |
 | [P0-11](tasks/P0-11.md) | AGENTS.md and the product recipes | P0-10 | claude | todo |
 | [P0-12](tasks/P0-12.md) | CI for the template repository | P0-11 | claude | todo |
 | [P0-13](tasks/P0-13.md) | Phase 0 exit gate | all of phase 0 | claude | todo |
