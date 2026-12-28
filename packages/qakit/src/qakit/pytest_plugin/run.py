@@ -1,7 +1,6 @@
 """What a run knows about itself: its settings, its ID, and the context on its log lines."""
 
 from collections.abc import Generator
-from contextlib import chdir
 from uuid import uuid4
 
 import pytest
@@ -31,9 +30,9 @@ def pytest_sessionstart(session: pytest.Session) -> None:
     configure_logging(run_id=config.option.run_id, worker=_MAIN_PROCESS, ci=config.option.ci)
     env = config.option.env
     try:
-        with chdir(config.rootpath):  # settings files are relative, and pytest may be started in a subfolder
-            # An empty --env, as an unset CI variable gives, is an invalid value and not a missing option.
-            config.stash[SETTINGS] = load_settings(**({} if env is None else {"env": env}))
+        # From the root folder, as pytest may be started in a subfolder. An empty --env, as an unset CI variable gives,
+        # is an invalid value and not a missing option.
+        config.stash[SETTINGS] = load_settings(config.rootpath, **({} if env is None else {"env": env}))
     except ConfigError as error:
         raise pytest.UsageError(str(error)) from None
 

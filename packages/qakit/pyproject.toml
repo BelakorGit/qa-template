@@ -12,6 +12,9 @@ dependencies = [
     "structlog>=26.1.0",
 ]
 
+[project.scripts]
+qakit = "qakit.cli:main"
+
 # pytest loads the plugin in every run of an environment that has qakit; `-p no:qakit` switches it off.
 [project.entry-points.pytest11]
 qakit = "qakit.pytest_plugin"
