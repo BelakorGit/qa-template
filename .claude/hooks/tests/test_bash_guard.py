@@ -60,6 +60,8 @@ from conftest import Repo, decision
         "cd tests && printf '[pytest]\\n' >> pytest.ini",
         "rm framework_tests/pytest.ini",
         "echo '[tool.pytest]' >> packages/sut/pyproject.toml",
+        # A commit is a command of its own: the gate looks before the command runs (test_git_commands.py has more)
+        "git add -A && git commit -m 'feat(x): y [P1-01]'",
     ],
 )
 def test_refused(repo: Repo, command: str) -> None:
@@ -73,7 +75,8 @@ def test_refused(repo: Repo, command: str) -> None:
         "git diff HEAD",
         "just verify",
         "uv run pytest tests -q",
-        "git add -A && git commit -m 'feat(x): y [P1-01]'",
+        "git add pkg/calc.py tests/test_calc.py",
+        "git commit -m 'feat(x): y [P1-01]'",
         "rm -rf build/",
         "ls > /tmp/listing.txt",
         "python3 .claude/hooks/checks.py reviewers",

@@ -2,7 +2,9 @@
 joined, and redirections found wherever they stand.
 
 The commit gate runs only for a command that Claude Code sees as `git commit` (its `if` in settings.json), so a
-commit has to look like one: bash_guard refuses every other way to make one.
+commit has to look like one: bash_guard refuses every other way to make one. The gate also looks at the
+repository before the command runs, so a commit must be the whole command: anything else in it, such as a
+`git add` inside `sh -c`, could change what the commit takes after the gate looked.
 """
 
 from __future__ import annotations
@@ -28,6 +30,22 @@ REFUSED = {
     "in-a-shell-heredoc": "bash <<'EOF'\ngit commit -m 'x [P1-01]'\nEOF",
     "in-python-code": "python3 - <<'EOF'\nimport subprocess\nsubprocess.run(['git', 'commit', '-m', 'x'])\nEOF",
     "through-an-alias-on-the-command-line": "git -c alias.ci=commit ci -m 'x [P1-01]'",
+    # Anything else in the command runs after the gate looked at the repository
+    "stage-then-commit": "git add -A && git commit -m 'x [P1-01]'",
+    "an-add-inside-sh-c": "sh -c 'git add -A' && git commit -m 'x [P1-01]'",
+    "an-add-through-xargs": "echo -A | xargs git add && git commit -m 'x [P1-01]'",
+    # The gate's diff still has the file; the commit would delete it
+    "a-file-taken-out-of-the-index-first": "git rm --cached pkg/calc.py; git commit -m 'x [P1-01]'",
+    "a-stash-first": "git stash && git commit -m 'x [P1-01]'",
+    "an-add-through-a-shell-alias": "alias ga='git add -A'; ga; git commit -m 'x [P1-01]'",
+    "an-add-in-a-shell-function": "stage() { git add -A; }; stage && git commit -m 'x [P1-01]'",
+    "an-add-in-the-background": "git add -A & git commit -m 'x [P1-01]'",
+    "a-command-after-the-commit": "git commit -m 'x [P1-01]' && git log -1",
+    "log-n-on-the-next-line": "git commit -m 'x [P1-01]'\ngit log -n 5",
+    "piped": "git commit -m 'x [P1-01]' | tail -5",
+    "a-variable-before-git": "GIT_AUTHOR_NAME=x git commit -m 'x [P1-01]'",
+    "another-index": "GIT_INDEX_FILE=/tmp/index git commit -m 'x [P1-01]'",
+    "a-redirection-into-a-tracked-file": "git commit -am 'x [P1-01]' > pkg/calc.py",
     # -n and --amend where a pattern couldn't see them
     "n-after-a-redirect-that-overwrites": "git commit -m 'x [P1-01]' >|/tmp/out.txt -n",
     "n-after-a-redirect-of-both-outputs": "git commit -m 'x [P1-01]' &>/tmp/out.txt -n",
@@ -51,15 +69,16 @@ REFUSED = {
 }
 
 ALLOWED = {
-    "log-n-on-the-next-line": "git commit -m 'x [P1-01]'\ngit log -n 5",
+    "the-commit-alone": "git commit -m 'x [P1-01]'",
+    "errors-copied-to-the-output": "git commit -m 'x [P1-01]' 2>&1",
+    "stage-by-name": "git add pkg/calc.py tests/test_calc.py",
     "log-grep-commit": "git log --grep commit -n 5",
     "a-note-that-names-commit": "echo 'git hooks run before each commit' >> /tmp/notes.md",
     "a-message-that-names-n": "git commit -m 'refuse git commit -n [P1-01]'",
     "a-hash-in-the-message": "git commit -m 'fix#1 [P1-01]'",
     "a-redirect-that-overwrites": "git commit -m 'x [P1-01]' >|/tmp/out.txt",
     "a-body-on-a-continued-line": "git commit -m 'x [P1-01]' \\\n  -m 'body'",
-    "a-variable-before-git": "GIT_AUTHOR_NAME=x git commit -m 'x [P1-01]'",
-    "stage-then-commit": "git add -A && git commit -m 'x [P1-01]'",
+    "a-variable-before-another-git-command": "GIT_AUTHOR_NAME=x git log -1",
     "a-git-option-before-log": "git -c core.quotepath=false log -1",
     "git-help": "git help commit",
     "python-that-reads-the-log": (

@@ -42,10 +42,14 @@ QUOTED_HINT = (
     "search for a shorter fragment that isn't a whole command."
 )
 # The commit gate runs only for a command that Claude Code sees as `git commit`, so a commit has to look like one.
+# It also looks at the repository before the command runs, so nothing else may run in the same command: a
+# `git add` inside `sh -c`, an alias or a function would stage what it never saw.
 COMMIT_PLAINLY = (
-    'Run git commit as a plain command of its own, on one line, such as `git commit -m "<message>"`, so the '
-    "commit gate sees it: nothing before git but VAR=value, no git option or alias before commit, and not after a "
-    "wrapper such as time or env, or inside a subshell, a group, $(...), a heredoc or interpreter code."
+    'Run git commit as a Bash command of its own, such as `git commit -m "<message>"`: the commit gate checks '
+    "the repository before the command runs, so nothing in the same command may change what the commit takes. "
+    "So no other command before or after it (no ;, &&, || or |), nothing before git (no VAR=value or a wrapper "
+    "such as time or env), no git option or alias before commit, no line break between git and commit, no "
+    "redirection into the repository, and not inside a subshell, a group, $(...), a heredoc or interpreter code."
 )
 # `git commit` in interpreter code, such as subprocess.run(["git", "commit", ...])
 COMMIT_IN_CODE = re.compile(r"\bgit\b[\s\"',\[\]]*commit\b")
@@ -173,11 +177,22 @@ def redirect_targets(command: str, depth: int = 0) -> list[str]:
     return targets
 
 
+def alone(command: str) -> bool:
+    """The commit is the whole command: nothing else in it runs before, after or beside the commit, and no
+    redirection writes a file of the repository, which `git commit -a` would then take as it is."""
+    joined = join_continuations(command)
+    parsed = [(head, body) for head, body, _ in split_shell(joined)[0] if head.strip() or body]
+    if len(parsed) != 1 or parsed[0][1]:
+        return False
+    return all(Path(rel(os.path.expandvars(os.path.expanduser(t)))).is_absolute() for t in redirect_targets(joined))
+
+
 def git_problem(command: str, depth: int = 0) -> str | None:
     """Why a git command in this command may not run, read from the words the shell would pass to git.
 
     Refused: the subcommands in policy.toml `git_refused`, which commit without the pre-commit hook; a commit
-    that isn't a plain `git commit`, since the commit gate wouldn't see it; and -n, --no-verify or --amend on it.
+    that isn't a plain `git commit` as the whole command, since the commit gate wouldn't see it or what runs
+    with it; and -n, --no-verify or --amend on it.
     """
     refused = policy()["bash"]["git_refused"]
     for group in pipelines(split_shell(command)[0]):
@@ -198,7 +213,7 @@ def git_problem(command: str, depth: int = 0) -> str | None:
                         "gate. Each task is one new commit through the gate; ask the person if it's really needed."
                     )
                 elif call.sub == "commit":
-                    if depth or not call.plain:
+                    if depth or not call.plain or not alone(command):
                         return COMMIT_PLAINLY
                     if problems := commit_flag_problems(argv(call.args)):
                         return problems[0]

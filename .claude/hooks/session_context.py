@@ -23,6 +23,7 @@ from _lib import (
     read_json,
     records,
     snapshot,
+    task_problem,
 )
 
 
@@ -50,6 +51,7 @@ def main() -> None:
     ]
     tid = active_task()
     task = load_task(tid) if tid else None
+    problem = task_problem()  # a branch for another task, or a task already committed: say so first
     if tid and task:
         lines.append(f"- Active task {tid}: {task.get('title')} (status {task.get('status')}).")
         open_findings = [
@@ -66,13 +68,15 @@ def main() -> None:
                     for name, f in open_findings[:5]
                 )
             )
-        lines.append(f"- Next: {next_step(tid, task)}")
+        lines.append(f"- Next: {problem or next_step(tid, task)}")
     else:
         ready = next_ready()
         lines.append(
             f"- No active task. Ready next: {', '.join(ready[:4]) or 'none'}. "
             "The person starts one with /implement-task <id>."
         )
+        if problem:
+            lines.append(f"- {problem}")
     log = ROOT / policy()["paths"]["log"]
     if log.exists():
         tail = [ln for ln in log.read_text(encoding="utf-8").splitlines() if ln.startswith("- ")][-3:]
