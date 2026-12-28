@@ -33,6 +33,7 @@ from typing import Any
 from _lib import (
     KIT,
     ROOT,
+    STATE,
     TASK_ID,
     active_task,
     all_tasks,
@@ -46,8 +47,10 @@ from _lib import (
     plan_status,
     policy,
     project_environment,
+    read_json,
     required_reviewers,
     snapshot,
+    task_problem,
 )
 
 STATUSES = {"todo", "planned", "approved", "blocked", "done"}
@@ -161,6 +164,25 @@ def config_groups(tests: list[str]) -> list[tuple[str, list[str]]]:
     return sorted(groups.items())
 
 
+def unproven(tid: str | None, seen: dict[str, set[str]]) -> list[str]:
+    """Tests whose red run doesn't prove them, read from the outcomes rather than the code, so a skip from a
+    marker, a helper, a fixture or a conftest.py hook counts alike: one skipped in the red run that passes now,
+    and one that failed there and is skipped now. One skipped in both, such as a test that needs a tool this
+    machine lacks, ran in neither and is left alone. A red run from before the kit kept its skips has none."""
+    red = (read_json(STATE / "red" / f"{tid}.json") or {}) if tid else {}
+    if "skipped" not in red:
+        return []
+    skipped = set(red["skipped"])
+    failed = set(red.get("failed", [])) - skipped
+    problems = []
+    for name in sorted(seen):
+        if name in skipped and "passed" in seen[name]:
+            problems.append(f"{name} was skipped in the red run and passes now, so it was never seen failing")
+        elif name in failed and "skipped" in seen[name]:
+            problems.append(f"{name} failed in the red run and is skipped now, so it no longer checks the change")
+    return problems
+
+
 def verify(mode: str) -> int:
     tid = active_task()
     result: dict[str, Any] = {
@@ -169,6 +191,9 @@ def verify(mode: str) -> int:
         "diff": change_hash(),
         "runs": [],
     }
+    if problem := task_problem():
+        print(problem)
+        return emit_result({**result, "status": "fail"})
     if mode == "red":
         snap = snapshot(tid) if tid else None
         if not snap or not snap.get("files"):
@@ -190,6 +215,7 @@ def verify(mode: str) -> int:
         if silent:
             print("No test results came back for these files, so they never ran: " + ", ".join(silent))
         passed = [n for n, (s, _) in found.items() if s == "passed"]
+        skipped = sorted(n for n, (s, _) in found.items() if s == "skipped")
         broken = [
             n
             for n, (s, m) in found.items()
@@ -199,6 +225,11 @@ def verify(mode: str) -> int:
             print("These tests already pass, so they prove nothing yet: " + ", ".join(passed))
         if broken:
             print("These tests are broken rather than red: " + ", ".join(broken))
+        if skipped:
+            print(
+                "These tests were skipped, so this run didn't see them fail: " + ", ".join(skipped) + ". "
+                "`just verify` refuses any of them that passes once the code exists."
+            )
         ok = bool(found) and not passed and not broken and not silent
         return emit_result(
             {
@@ -206,6 +237,7 @@ def verify(mode: str) -> int:
                 "status": "pass" if ok else "fail",
                 "snapshot": snap["id"],
                 "failed": sorted(set(found) - set(passed)),
+                "skipped": skipped,
             }
         )
     problems = static(changed_files())
@@ -216,31 +248,45 @@ def verify(mode: str) -> int:
     groups = config_groups(tests)
     xdist, randomly = (has_module("xdist"), has_module("pytest_randomly")) if tests else (False, False)
     failed = False
-    for _ in range(3 if tests else 0):
-        seed = random.randrange(1, 1_000_000)
-        for _folder, group in groups:
-            cmd = [
-                *pytest_cmd(),
-                *group,
-                "-q",
-                "-p",
-                "no:cacheprovider",
-                *(["-n", "auto"] if xdist else []),
-                *([f"--randomly-seed={seed}"] if randomly else []),
-            ]
-            res = run(cmd)
-            result["runs"].append({"cmd": " ".join(cmd), "exit": res.returncode, "seed": seed})
-            out = res.stdout.strip()
-            print(out.splitlines()[-1] if out else res.stderr.strip()[-500:])
-            if res.returncode:
-                print(res.stdout[-3000:])
-                failed = True
+    seen: dict[str, set[str]] = {}  # each test's outcomes over the rounds
+    with tempfile.TemporaryDirectory() as tmp:
+        for round_ in range(3 if tests else 0):
+            seed = random.randrange(1, 1_000_000)
+            for k, (folder, group) in enumerate(groups):
+                junit = Path(tmp) / f"green-{round_}-{k}.xml"
+                cmd = [
+                    *pytest_cmd(),
+                    *group,
+                    "-q",
+                    "-p",
+                    "no:cacheprovider",
+                    *(["-n", "auto"] if xdist else []),
+                    *([f"--randomly-seed={seed}"] if randomly else []),
+                    f"--junitxml={junit}",
+                ]
+                res = run(cmd)
+                result["runs"].append({"cmd": " ".join(cmd), "exit": res.returncode, "seed": seed})
+                out = res.stdout.strip()
+                print(out.splitlines()[-1] if out else res.stderr.strip()[-500:])
+                prefix = f"{folder}/" if folder else ""  # named as the red run names them
+                for name, (state, _) in outcomes(junit).items():
+                    seen.setdefault(prefix + name, set()).add(state)
+                if res.returncode:
+                    print(res.stdout[-3000:])
+                    failed = True
+                    break
+            if failed:
                 break
-        if failed:
-            break
     if not tests:
         print("No tests belong to this change; static checks only.")
     ok = all(r["exit"] == 0 for r in result["runs"])
+    if ok and (problems := unproven(tid, seen)):
+        print("The red run didn't prove these tests: " + "; ".join(problems) + ".")
+        print(
+            "A test must fail without the code, not skip. It goes back to the test-writer, and the rewritten "
+            "test needs a red run of its own: ask the person how."
+        )
+        ok = False
     return emit_result({**result, "tests": tests, "status": "pass" if ok else "fail", "static": "pass"})
 
 
@@ -253,6 +299,7 @@ def regexes(node: Any, key: str = "") -> list[str]:
         "regex",
         "unless",
         "message",
+        "branch",
         "readonly_forbid",
         "write_commands",
         "readonly_allow",

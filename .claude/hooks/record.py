@@ -11,6 +11,9 @@ PostToolUse(Bash, `just verify`): store the script's own VERIFY-RESULT, so no mo
 green run. PostToolUse fires only when the command succeeded.
 PostToolUse(Edit|Write|MultiEdit): note who changed a test file, so the test-writer's snapshot can
 leave out an existing test that only the main session changed.
+PreToolUse(Agent): refuse to start one of the recorded subagents while nothing may be filed under the
+active task (_lib.task_problem): the branch names another task, or the active one is done. Nothing is
+filed then either, whichever way a record arrives.
 """
 
 from __future__ import annotations
@@ -41,10 +44,12 @@ from _lib import (
     snapshot,
     snapshot_tests,
     state_path,
+    task_problem,
     write_json,
 )
 
 EDIT_TOOLS = {"Edit", "Write", "MultiEdit"}
+SPAWN_TOOL = "Agent"
 
 TYPES = {"object": dict, "array": list, "string": str, "integer": int}
 VERIFY_COMMAND = re.compile(r"just\s+verify(\s+(green|red))?")
@@ -118,18 +123,29 @@ def main_session_only(tid: str, path: str) -> bool:
     return editors(tid).get(path) == ["main"] and file_at("HEAD", path) is not None
 
 
-def store(agent: str, data: dict[str, Any]) -> None:
+def store(agent: str, data: dict[str, Any]) -> str | None:
+    """File the record, and the test-writer's snapshot; or say why nothing was filed."""
+    if problem := task_problem():
+        return f"The {agent} record was not filed. {problem}"
     save_record(agent, data)
     tid = active_task()
     if agent == policy()["agents"]["test_writer"] and tid:
         snapshot_tests(tid, [f for f in changed_files() if is_test_file(f) and not main_session_only(tid, f)])
+    return None
+
+
+def on_spawn(event: dict[str, Any]) -> None:
+    """PreToolUse(Agent): a recorded subagent starts only when its record can be filed under the active task."""
+    agent = (event.get("tool_input") or {}).get("subagent_type") or ""
+    if agent in policy()["agents"]["recorded"] and (problem := task_problem()):
+        decide("deny", f"Don't start the {agent}: {problem}")
 
 
 def on_edit(event: dict[str, Any]) -> None:
     """PostToolUse(Edit|Write|MultiEdit): remember who changed a test file of the active task."""
     tid = active_task()
     path = rel((event.get("tool_input") or {}).get("file_path") or "")
-    if not tid or Path(path).is_absolute() or not is_test_file(path):
+    if not tid or Path(path).is_absolute() or not is_test_file(path) or task_problem():
         return
     found = editors(tid)
     found[path] = sorted({*found.get(path, []), event.get("agent_type") or "main"})
@@ -152,8 +168,10 @@ def on_handback(event: dict[str, Any]) -> None:
             "Hand back only the JSON record that .claude/schemas/record.schema.json describes. Problems: "
             + "; ".join(errors[:5]),
         )
-    store(agent, data)
+    unfiled = store(agent, data)
     handback_marker(event).write_text(now())
+    if unfiled:
+        emit({"systemMessage": unfiled})
 
 
 def on_subagent_stop(event: dict[str, Any]) -> None:
@@ -174,7 +192,8 @@ def on_subagent_stop(event: dict[str, Any]) -> None:
             "Return only the JSON record that .claude/schemas/record.schema.json describes. Problems: "
             + "; ".join(errors[:5])
         )
-    store(agent, data)
+    if unfiled := store(agent, data):
+        emit({"systemMessage": unfiled})
 
 
 def on_verify(event: dict[str, Any]) -> None:
@@ -210,6 +229,8 @@ if __name__ == "__main__":
             on_edit(incoming)
         case "PostToolUse":
             on_verify(incoming)
+        case "PreToolUse" if incoming.get("tool_name") == SPAWN_TOOL:
+            on_spawn(incoming)
         case "PreToolUse":
             on_handback(incoming)
         case _:

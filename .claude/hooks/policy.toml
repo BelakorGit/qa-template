@@ -48,6 +48,8 @@ max_blocks = 3
 
 [commit]
 message = '^(feat|fix|docs|test|refactor|perf|build|ci|chore)(\([a-z0-9._/-]+\))?!?: \S.* \[(?P<task>P\d+(\.\d+)?-\d{2})\]$'
+# The branch a task works on (implement-task step 1). Records are filed only under the task it names.
+branch = '^task/(?P<task>P\d+(\.\d+)?-\d{2})$'
 
 # Section 8 bans, refused by edit_guard in test and SUT code. ruff and Semgrep enforce them again
 # from phase 0; the hook tells the agent why at once.

@@ -249,7 +249,8 @@ def main() -> None:
     command = join_continuations((read_event().get("tool_input") or {}).get("command", ""))
     staged_by_command = False
     for part in (head for head, _body, _sep in split_shell(command)[0]):
-        # Not seen: an add inside `sh -c '...'` or a shell alias (`!git add`). This check catches a habit, not a trick.
+        # bash_guard refuses a commit with anything else in its command, an add inside `sh -c` or an alias too;
+        # this says what to do instead when the add comes first, as it usually does.
         if any(call.sub in ("add", "stage") for call in git_calls(part)):
             staged_by_command = True
         if runs_commit(part):  # git's words, not text that only mentions git and commit

@@ -67,7 +67,8 @@ AROUND_THE_HOOKS = {
         "git commit -n -m 'x [P1-01]'",
         [
             "git commit -m 'docs: show head -n 5 of the log [P1-01]'",
-            "git commit -m 'x [P1-01]' && git log -n 5",
+            # A commit is now the whole command (test_git_commands.py), so -n stands in a git log of its own.
+            "git status --short && git log -n 5",
             "git commit -m \"$(cat <<'EOF'\ndocs: logs [P1-01]\n\nShow them with head -n 5.\nEOF\n)\"",
         ],
     ),
@@ -96,7 +97,7 @@ AROUND_THE_HOOKS = {
     ),
     "git-config-global": (
         "GIT_CONFIG_GLOBAL=/x/config git commit -m 'x [P1-01]'",
-        ["GIT_AUTHOR_NAME=Test git commit -m 'x [P1-01]'"],
+        ["GIT_AUTHOR_NAME=Test git log -1"],
     ),
     "git-config-count": (
         "GIT_CONFIG_COUNT=1 GIT_CONFIG_KEY_0=user.name GIT_CONFIG_VALUE_0=x git commit -m 'x [P1-01]'",
@@ -126,7 +127,7 @@ AROUND_THE_HOOKS = {
     ),
     "n-after-a-redirect": (
         "git commit -m 'x [P1-01]' 2>&1 -n",
-        ["git commit -m 'x [P1-01]' 2>&1 | head -n 5"],
+        ["git commit -m 'x [P1-01]' 2>&1", "git log -1 2>&1 | head -n 5"],
     ),
     "n-in-quotes": (
         "git commit -m 'x [P1-01]' \"-n\"",

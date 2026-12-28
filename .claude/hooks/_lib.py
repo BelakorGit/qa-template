@@ -440,7 +440,6 @@ def argv(found: list[Word]) -> list[str]:
 
 # --- git commands in a shell command ---------------------------------------------------------
 
-ENV_ASSIGNMENT = re.compile(r"[A-Za-z_]\w*=.*", re.DOTALL)
 # git's own options that take the next word as their value
 GIT_OPTIONS_WITH_VALUE = frozenset(
     ("-C", "-c", "--git-dir", "--work-tree", "--namespace", "--super-prefix", "--config-env", "--attr-source")
@@ -467,7 +466,7 @@ class GitCall(NamedTuple):
 
     sub: str  # what git runs: the subcommand, the command an alias stands for, or "!<code>" for a shell alias
     args: list[Word]  # the words after the subcommand, an alias's own words first
-    plain: bool  # `git <subcommand>` as a command of its own: only VAR=value before git, no option, all on one line
+    plain: bool  # `git <subcommand>` as a command of its own: nothing before git, no option, all on one line
 
 
 def git_alias(name: str, configs: list[str]) -> str | None:
@@ -508,9 +507,9 @@ def git_calls(text: str) -> list[GitCall]:
             sub, args = expanded[0].text, [*expanded[1:], *args]
         plain = (
             word.text == "git"
-            and i == k + 1
+            and k == 0  # no VAR=value either: GIT_INDEX_FILE or GIT_CONFIG_* would point the commit elsewhere
+            and i == 1
             and alias is None
-            and all(not w.op and ENV_ASSIGNMENT.fullmatch(w.text) for w in found[:k])
             and found[i].line == found[0].line
         )
         calls.append(GitCall(sub, args, plain))
@@ -800,6 +799,46 @@ def next_ready(phase: str | None = None) -> list[str]:
     ]
 
 
+START_TASK = "typing /implement-task {} as the very first characters of a message"
+
+
+def done_at_head(tid: str) -> bool:
+    """Whether the task's commit has landed: HEAD's copy of its task file says done."""
+    text = file_at("HEAD", f"{policy()['paths']['tasks_dir']}/{tid}.md")
+    return text is not None and parse_front_matter(text)[0].get("status") == "done"
+
+
+def branch_task() -> str | None:
+    """The task the current branch is for, such as P0-09 on task/P0-09 (implement-task step 1)."""
+    named = re.fullmatch(policy()["commit"]["branch"], branch())
+    return named["task"] if named else None
+
+
+def task_problem() -> str | None:
+    """Why nothing may be filed or checked under the active task now, or None.
+
+    P0-09's test snapshot and red run were filed under P0-08: the message that started P0-09 didn't
+    begin with /implement-task, so the active task stayed on one that was already done.
+    """
+    tid, named = active_task(), branch_task()
+    if named and named != tid:
+        switch = (
+            f"Work on {tid} on its own branch, task/{tid} (implement-task step 1), or the person"
+            if tid
+            else "The person"
+        )
+        return (
+            f"The branch is {branch()}, but the active task is {tid or 'none'}, so nothing is filed or checked. "
+            f"{switch} makes {named} the active task by {START_TASK.format(named)}."
+        )
+    if tid and done_at_head(tid):
+        return (
+            f"{tid} is done and committed, so nothing more is filed or checked under it. The person starts "
+            f"the next task by {START_TASK.format('<id>')}."
+        )
+    return None
+
+
 def md_section(body: str, name: str) -> str:
     match = re.search(rf"^## {re.escape(name)}[ \t]*\n(.*?)(?=^## |\Z)", body, re.MULTILINE | re.DOTALL)
     return match.group(1).strip() if match else ""
@@ -851,24 +890,69 @@ def _is_skip(node: ast.AST) -> bool:
     return isinstance(node, (ast.Call, ast.Attribute)) and _name(node) in SKIP_NAMES
 
 
+FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
+
+
+def _helpers(tree: ast.Module) -> list[FunctionNode]:
+    """The functions that aren't tests: module-level helpers and fixtures, and the same inside test classes."""
+    found: list[FunctionNode] = []
+    for stmt in tree.body:
+        body = stmt.body if isinstance(stmt, ast.ClassDef) and stmt.name.startswith("Test") else [stmt]
+        found += [n for n in body if isinstance(n, FunctionNode) and not n.name.startswith("test")]
+    return found
+
+
+def _skipping_names(tree: ast.Module) -> set[str]:
+    """Module-level names that skip the tests that use them: a marker kept in a variable, or a helper or fixture
+    that holds a skip, such as `def needs_docker(): pytest.skip(...)`."""
+    names = {fn.name for fn in _helpers(tree) if any(map(_is_skip, ast.walk(fn)))}
+    for stmt in tree.body:
+        if isinstance(stmt, ast.Assign | ast.AnnAssign) and any(map(_is_skip, ast.walk(stmt))):
+            targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
+            names |= {t.id for t in targets if isinstance(t, ast.Name)}
+    return names
+
+
+def _uses(node: FunctionNode, names: set[str]) -> int:
+    """How many of those names a test uses: in its body or decorators, as a fixture argument or in usefixtures.
+    Each counts once, so using the same fixture more often isn't a new skip."""
+    if not names:
+        return 0
+    args = node.args
+    used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
+    used |= {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
+    for deco in node.decorator_list:
+        if isinstance(deco, ast.Call) and _name(deco) == "usefixtures":
+            used |= {a.value for a in deco.args if isinstance(a, ast.Constant) and isinstance(a.value, str)}
+    return len(used & names)
+
+
 def test_signature(source: str) -> dict[str, dict[str, Any]]:
-    """Per test function: its assertions, skip or xfail markers and a formatting-blind hash."""
+    """Per test function: its assertions, skip or xfail markers and a formatting-blind hash.
+
+    `skips` counts the markers and calls in the test itself, `helper_skips` its uses of a module-level name that
+    skips (see _skipping_names). `<module>` counts the skips outside any function, and `<helpers>` those inside
+    the helpers and fixtures, so a skip added to one of them is seen too. A fixture from a conftest.py elsewhere
+    stays out of sight here; `just verify` compares each test's outcome with the red run's for that.
+    """
     try:
         tree = ast.parse(source)
     except SyntaxError:
         return {}
     found: dict[str, dict[str, Any]] = {}
+    skipping = _skipping_names(tree)
 
     def visit(body: list[ast.stmt], prefix: str = "") -> None:
         for node in body:
             if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
                 visit(node.body, f"{node.name}::")
-            elif isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)) and node.name.startswith("test"):
+            elif isinstance(node, FunctionNode) and node.name.startswith("test"):
                 inner = list(ast.walk(node))
                 found[prefix + node.name] = {
                     "asserts": sum(map(_is_assert, inner)),
                     "assertions": sorted(ast.unparse(n) for n in inner if _is_assert(n)),
                     "skips": sum(map(_is_skip, inner)),
+                    "helper_skips": _uses(node, skipping),
                     "hash": sha(ast.dump(node)),
                 }
 
@@ -876,10 +960,20 @@ def test_signature(source: str) -> dict[str, dict[str, Any]]:
     defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
     module_skips = sum(_is_skip(n) for stmt in tree.body if not isinstance(stmt, defs) for n in ast.walk(stmt))
     found["<module>"] = {"asserts": 0, "assertions": [], "skips": module_skips, "hash": ""}
+    helper_skips = sum(_is_skip(n) for fn in _helpers(tree) for n in ast.walk(fn))
+    found["<helpers>"] = {"asserts": 0, "assertions": [], "skips": helper_skips, "hash": ""}
     return found
 
 
 test_signature.__test__ = False  # type: ignore[attr-defined]  # not a pytest test
+
+
+def gained_skip(old: dict[str, Any], new: dict[str, Any]) -> bool:
+    """More skips in the test itself, or more uses of a name that skips. A signature from before the kit counted
+    those uses has no `helper_skips`, and then only the first count compares."""
+    if new.get("skips", 0) > old.get("skips", 0):
+        return True
+    return "helper_skips" in old and new.get("helper_skips", 0) > old["helper_skips"]
 
 
 def weakened(old: dict[str, dict[str, Any]], new: dict[str, dict[str, Any]]) -> list[str]:
@@ -891,7 +985,7 @@ def weakened(old: dict[str, dict[str, Any]], new: dict[str, dict[str, Any]]) -> 
             continue
         if after["asserts"] < before["asserts"]:
             problems.append(f"{name} lost assertions ({before['asserts']} -> {after['asserts']})")
-        if after["skips"] > before["skips"]:
+        if gained_skip(before, after):
             problems.append(f"{name} gained a skip or xfail")
     return problems
 
@@ -901,19 +995,22 @@ def changed_since_red(red: dict[str, dict[str, Any]], files: dict[str, Any]) -> 
 
     A test that kept every assertion it had in the red run still fails on the code before the
     change, so more assertions are fine. A test added, removed, rewritten or newly skipped since
-    needs a red run of its own.
+    needs a red run of its own. `<module>` and `<helpers>` aren't tests: they only count skips, and
+    a red run from before the kit counted `<helpers>` has nothing to compare it with.
     """
     problems = []
     for path in sorted(set(red) | set(files)):
         before = red.get(path, {})
         after = (files.get(path) or {}).get("functions", {})
-        problems.extend(f"{path}::{name} was added after the red run" for name in sorted(set(after) - set(before)))
-        problems.extend(f"{path}::{name} was removed after the red run" for name in sorted(set(before) - set(after)))
+        tests_before = {n for n in before if not n.startswith("<")}
+        tests_after = {n for n in after if not n.startswith("<")}
+        problems.extend(f"{path}::{n} was added after the red run" for n in sorted(tests_after - tests_before))
+        problems.extend(f"{path}::{n} was removed after the red run" for n in sorted(tests_before - tests_after))
         for name in sorted(set(before) & set(after)):
             old, new = before[name], after[name]
             if "assertions" not in old or Counter(old["assertions"]) - Counter(new.get("assertions", [])):
                 problems.append(f"{path}::{name} lost or changed an assertion it had in the red run")
-            if new.get("skips", 0) > old.get("skips", 0):
+            if gained_skip(old, new):
                 problems.append(f"{path}::{name} gained a skip or xfail after the red run")
     return problems
 
