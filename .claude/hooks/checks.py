@@ -2,7 +2,7 @@
 """The checks behind the just recipes.
 
   fast              ruff and pyright on changed Python files (just check-fast)
-  full              the same on every tracked Python file (part of just check)
+  full              the same on every tracked Python file (part of just check-kit)
   verify [green]    fast, then the task's tests three times in random order, one pytest run per
                     pytest configuration (just verify)
   verify red        the test-writer's new tests must all fail before the code exists

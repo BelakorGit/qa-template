@@ -33,7 +33,10 @@ def next_step(tid: str, task: dict[str, Any]) -> str:
     if task.get("status") == "blocked":
         return "the task is BLOCKED; wait for the person."
     if task.get("status") == "done":
-        return "the task is done; the person pushes the branch and merges the pull request."
+        return (
+            "the task is done; the person pushes the branch and merges the pull request. If the pull request's CI "
+            "fails, run /fix-ci on this branch."
+        )
     if not is_approved(tid):
         return f"write or finish the Plan, have the pattern-reviewer check it, then wait for `approve {tid}`."
     if not snap:

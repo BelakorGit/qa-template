@@ -105,7 +105,10 @@ readonly_allow = ['^git\s+(diff|log|show|status|blame|ls-files|rev-parse|grep)\b
                   '^(ls|cat|head|tail|wc|grep|rg|find|tree|stat|file|sort|uniq|cut|diff|echo)\b',
                   '^cd\s', '^python3\s+\.claude/hooks/checks\.py\s+(reviewers|next)\b',
                   '^uv\s+run\s+pytest\b.*--collect-only']
-verifier_allow = ['^just\s+(verify|check|check-fast|hooks-test)\b', '^gh\s+run\s+(view|list)\b',
+# One recipe per command: just runs every recipe a command names, so `just check fix` would also run `fix`, which
+# rewrites files. verify takes its mode, and nothing else takes an argument.
+verifier_allow = ['^just\s+(verify(\s+(red|green))?|check(-fast|-kit|-product)?|hooks-test)(\s+2>&1)?\s*$',
+                  '^gh\s+run\s+(view|list)\b',
                   '^git\s+(status|diff|log)\b', '^(cat|head|tail|grep|ls)\b']
 readonly_forbid = '''(\s-delete\b|\s-exec(dir)?\b|\s-fprint|(?<![<>&\d])>{1,2}|\btee\b|\bsed\b.*\s-i)'''
 # git subcommands that make or rewrite commits without the pre-commit hook or the commit gate. bash_guard refuses
