@@ -93,7 +93,8 @@ def test_a_seeded_boto3_import_fails_the_framework_tests_and_names_the_file(tmp_
         ],
         cwd=tmp_path,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=300,
     )

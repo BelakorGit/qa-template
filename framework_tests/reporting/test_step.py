@@ -166,7 +166,7 @@ def project(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch) -> pytes
 def allure_results(folder: Path) -> dict[str, dict[str, Any]]:
     """The Allure result of each test of the project, by the test's name."""
     files = (folder / "reports/allure-results").glob("*-result.json")
-    found = {result["name"]: result for result in (json.loads(file.read_text()) for file in files)}
+    found = {result["name"]: result for result in (json.loads(file.read_text(encoding="utf-8")) for file in files)}
     assert found, "the run wrote no Allure results"
     return found
 
@@ -299,7 +299,7 @@ def test_a_secret_reaches_neither_the_results_nor_the_log(
     result.assert_outcomes(passed=1)
     assert outline(allure_results(project.path)["test_uses_it"]["steps"]) == [(shown, "passed", [])]
     assert [line["title"] for line in step_lines(result.stdout.str())] == [shown]
-    written = [file.read_text() for file in (project.path / "reports/allure-results").iterdir()]
+    written = [file.read_text(encoding="utf-8") for file in (project.path / "reports/allure-results").iterdir()]
     assert any('"event": "step"' in text for text in written), "the captured log is not among the results"
     for text in [*written, result.stdout.str(), result.stderr.str()]:
         assert SECRET not in text

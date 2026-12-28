@@ -50,7 +50,8 @@ def _uv_run(*args: str, cwd: Path = REPO_ROOT, stdin: str | None = None) -> subp
         cwd=cwd,
         input=stdin,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=300,
     )

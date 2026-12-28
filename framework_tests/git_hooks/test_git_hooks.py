@@ -16,7 +16,9 @@ import re
 import shutil
 import subprocess
 import sys
+import sysconfig
 import tarfile
+import zipfile
 from collections.abc import Callable
 from dataclasses import dataclass, field
 from functools import cache
@@ -28,6 +30,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 CONFIG = REPO_ROOT / ".pre-commit-config.yaml"
 SCRIPT = REPO_ROOT / "tools" / "gitleaks.py"
 INSTALL = Path.home() / ".local/share/gitleaks/8.30.1"
+BINARY, ARCHIVE = ("gitleaks.exe", "*.zip") if sys.platform == "win32" else ("gitleaks", "*.tar.gz")
 HOOKS = ("ruff-check", "ruff-format", "uv-lock", "gitleaks", "no-wait-for-timeout")
 WORKSPACE = ("pyproject.toml", "uv.lock", ".python-version", ".gitignore", "packages")
 
@@ -44,7 +47,7 @@ WAITS = '"""Waits on time."""\n\n\ndef test_waits(page) -> None:\n    page.wait_
 @cache
 def _uv_dir(kind: str) -> str:
     """Where this machine's uv keeps its cache and its Pythons, so that a changed HOME doesn't hide them."""
-    result = subprocess.run(["uv", kind, "dir"], capture_output=True, text=True, check=True, timeout=60)
+    result = subprocess.run(["uv", kind, "dir"], capture_output=True, encoding="utf-8", check=True, timeout=60)
     return result.stdout.strip()
 
 
@@ -73,7 +76,17 @@ def _hook_env(prek_home: Path) -> dict[str, str]:
 
 
 def _run(args: list[str], cwd: Path, env: dict[str, str], stdin: str | None = None) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(args, cwd=cwd, env=env, input=stdin, capture_output=True, text=True, check=False, timeout=300)
+    return subprocess.run(
+        args,
+        cwd=cwd,
+        env=env,
+        input=stdin,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=300,
+    )
 
 
 def _plain(result: subprocess.CompletedProcess[str]) -> str:
@@ -109,7 +122,7 @@ class HookRepo:
     def write(self, path: str, text: str) -> None:
         full = self.root / path
         full.parent.mkdir(parents=True, exist_ok=True)
-        full.write_text(text)
+        full.write_text(text, encoding="utf-8", newline="\n")
 
     def stage(self, path: str, text: str) -> None:
         self.write(path, text)
@@ -205,10 +218,10 @@ def test_a_hook_installed_on_the_other_side_of_a_shared_checkout_still_checks(re
     repo.install_hooks()
     hook = repo.root / ".git/hooks/pre-commit"
     elsewhere = tmp_path / "host/.venv/bin/prek"
-    text, replaced = re.subn(r"(?m)^PREK=/.*$", f"PREK={elsewhere}", hook.read_text())
+    text, replaced = re.subn(r"(?m)^PREK=.*$", f"PREK={elsewhere.as_posix()}", hook.read_text(encoding="utf-8"))
     assert replaced == 1, text
-    hook.write_text(text)
-    path = {"PATH": f"{os.environ['PATH']}{os.pathsep}{Path(sys.prefix) / 'bin'}"}
+    hook.write_text(text, encoding="utf-8", newline="\n")  # sh can't run a script with CRLF
+    path = {"PATH": f"{os.environ['PATH']}{os.pathsep}{sysconfig.get_path('scripts')}"}
 
     repo.stage("app.cfg", CLEAN_LINE)
     clean = repo.commit(env=path)
@@ -479,7 +492,17 @@ def test_a_dependency_missing_from_the_lock_file_fails_the_commit_in_uv_lock(rep
     assert "needs to be updated" in commit.output, commit.output
 
 
+def _home(folder: Path) -> dict[str, str]:
+    """The variables that make this folder the home of a process; Windows reads the second one."""
+    return {"HOME": str(folder), **({"USERPROFILE": str(folder)} if sys.platform == "win32" else {})}
+
+
 def _archive(path: Path, members: dict[str, bytes]) -> Path:
+    if path.suffix == ".zip":
+        with zipfile.ZipFile(path, "w") as packed:
+            for name, content in members.items():
+                packed.writestr(name, content)
+        return path
     with tarfile.open(path, "w:gz") as tar:
         for name, content in members.items():
             info = tarfile.TarInfo(name)
@@ -567,14 +590,14 @@ def test_without_gitleaks_installed_the_commit_fails_and_names_just_setup(repo: 
     empty_home = tmp_path / "empty-home"
     empty_home.mkdir()
     repo.stage("app.cfg", CLEAN_LINE)
-    commit = repo.commit(env={"HOME": str(empty_home)})
+    commit = repo.commit(env=_home(empty_home))
     assert not commit.made, commit.output
     assert commit.failed_hooks == {"gitleaks"}, commit.output
     assert "just setup" in commit.output, commit.output
 
 
 def _fake_binary(install: Path) -> Path:
-    binary = install / "gitleaks"
+    binary = install / BINARY
     binary.unlink()
     binary.write_text("#!/bin/sh\nexit 0\n")
     binary.chmod(0o755)
@@ -590,11 +613,11 @@ def _allow_all_rules(install: Path) -> Path:
 
 def _other_archive(install: Path) -> Path:
     """An archive that still holds the real binary, so only the archive's own hash tells them apart."""
-    archives = list(install.glob("*.tar.gz"))
+    archives = list(install.glob(ARCHIVE))
     assert len(archives) == 1, f"expected the release archive in {install}, found {archives}"
-    binary = (install / "gitleaks").read_bytes()
+    binary = (install / BINARY).read_bytes()
     archives[0].unlink()
-    return _archive(archives[0], {"gitleaks": binary, "added.txt": b"not in the release\n"})
+    return _archive(archives[0], {BINARY: binary, "added.txt": b"not in the release\n"})
 
 
 def _ignore_next_to_rules(install: Path) -> Path:
@@ -615,7 +638,7 @@ def test_a_changed_install_is_refused(repo: HookRepo, tmp_path: Path, change: Ca
     home = tmp_path / "home"
     install = home / ".local/share/gitleaks/8.30.1"
     shutil.copytree(INSTALL, install)
-    env = {"HOME": str(home)}
+    env = _home(home)
     repo.stage("clean.cfg", CLEAN_LINE)
     untouched = repo.commit(env=env)
     assert untouched.made, f"an unchanged copy of the install must work:\n{untouched.output}"

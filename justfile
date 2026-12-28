@@ -68,7 +68,7 @@ check: check-product hooks-test
 check: check-product
 
 # `uv lock --check` comes first: `uv run` rewrites a stale uv.lock, and the check would then always pass.
-# The product's checks: lock file, ruff, pyright, import contracts, dependencies and the framework's own tests
+# The product's checks: lock file, ruff, pyright, import contracts, dependencies, workflows and the framework's own tests
 check-product:
     uv lock --check
     uv run ruff check
@@ -78,7 +78,19 @@ check-product:
     uv run deptry .
     uv run --directory packages/qakit deptry .
     uv run --directory packages/sut deptry .
+    just check-workflows
     uv run --all-packages pytest framework_tests -q
+
+# The same checks on every machine: zizmor without its online audits, actionlint without a shellcheck or pyflakes that
+# happens to be installed. The first run builds actionlint-py, which downloads actionlint from github.com.
+# Lint the GitHub workflows with zizmor and actionlint
+check-workflows:
+    {{ if path_exists(".github/workflows") == "true" { "uv run --group workflow-lint zizmor --offline .github/workflows" } else { "echo 'No .github/workflows to lint'" } }}
+    {{ if path_exists(".github/workflows") == "true" { "uv run --group workflow-lint actionlint -shellcheck= -pyflakes=" } else { "" } }}
+
+# Scan every commit for secrets, as CI does: the backstop for the pre-commit hook, which can be skipped
+scan-history:
+    uv run --no-sync python -I tools/gitleaks.py history
 
 # The builder kit's checks alone, for claude-config.yml: they need no `just setup`
 check-kit: hooks-test

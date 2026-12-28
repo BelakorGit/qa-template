@@ -49,7 +49,8 @@ def _just(*args: str, env: dict[str, str] | None = None, cwd: Path = REPO_ROOT) 
         cwd=cwd,
         env=_env() if env is None else env,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=60,
     )
@@ -129,16 +130,30 @@ def test_just_fix_applies_ruffs_fixes_and_then_formats() -> None:
     assert _dry_run("fix") == ["uv run ruff check --fix --exit-zero", "uv run ruff format"]
 
 
-@pytest.mark.skipif(
-    sys.platform == "win32",
-    reason="The stand-in uv is a POSIX script, and PowerShell quotes arguments its own way (P0-11).",
-)
+def _stand_in_uv(folder: Path) -> None:
+    """Put a `uv` into the folder that only records its arguments."""
+    if sys.platform == "win32":
+        (folder / "stand_in.py").write_text(STAND_IN_UV, encoding="utf-8")
+        (folder / "uv.cmd").write_text(f'@"{sys.executable}" "%~dp0stand_in.py" %*\n', encoding="utf-8")
+    else:
+        (folder / "uv").write_text(STAND_IN_UV, encoding="utf-8")
+        (folder / "uv").chmod(0o755)
+
+
 @pytest.mark.parametrize(
     ("args", "folders", "options"),
     [
         pytest.param([], ("tests", "tests/"), [], id="no-arguments"),
         pytest.param(["ui", "-m", "smoke"], ("tests/ui",), ["-m", "smoke"], id="type-and-options"),
-        pytest.param(["ui", "-m", "a or b"], ("tests/ui",), ["-m", "a or b"], id="argument-with-spaces"),
+        pytest.param(
+            ["ui", "-m", "a or b"],
+            ("tests/ui",),
+            ["-m", "a or b"],
+            id="argument-with-spaces",
+            marks=pytest.mark.skipif(
+                sys.platform == "win32", reason="PowerShell needs a second pair of quotes there (P0-11)."
+            ),
+        ),
         pytest.param(["-m", "smoke"], ("tests", "tests/"), ["-m", "smoke"], id="options-without-type"),
     ],
 )
@@ -146,9 +161,7 @@ def test_just_test_passes_its_arguments_to_pytest(
     tmp_path: Path, args: list[str], folders: tuple[str, ...], options: list[str]
 ) -> None:
     """`just test` runs pytest on the folder of the test type, with every other argument kept as it was typed."""
-    stand_in = tmp_path / "uv"
-    stand_in.write_text(STAND_IN_UV, encoding="utf-8")
-    stand_in.chmod(0o755)
+    _stand_in_uv(tmp_path)
     calls_file = tmp_path / "calls.jsonl"
     env = _env(PATH=f"{tmp_path}{os.pathsep}{os.environ['PATH']}", STAND_IN_UV_CALLS=str(calls_file))
 
@@ -215,7 +228,8 @@ def test_just_check_product_points_pyright_at_the_folder_of_uvs_environment(
     pyright = [shlex.split(c) for c in commands if c.startswith("uv run pyright ")]
     assert len(pyright) == 1, commands
     assert pyright[0][:-1] == ["uv", "run", "pyright", "--venvpath"], pyright[0]
-    assert os.path.normpath(REPO_ROOT / pyright[0][-1]) == os.path.normpath(expected)
+    # Both joined to the checkout: on Windows that gives a path such as /home/pwuser the drive letter just gives it.
+    assert os.path.normpath(REPO_ROOT / pyright[0][-1]) == os.path.normpath(REPO_ROOT / expected)
 
 
 def test_just_check_runs_the_product_checks() -> None:

@@ -24,7 +24,8 @@ def _uv_run(*args: str, cwd: Path, env: dict[str, str] | None = None) -> subproc
         cwd=cwd,
         env=env,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=300,
     )

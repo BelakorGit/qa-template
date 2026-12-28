@@ -81,3 +81,28 @@ with:
 > └── tools/                        # [core] gitleaks.py (ADR 0027); [std] report publishing, data janitor, scaffolding, ai_sync renderers
 
 §22, the list of decisions: add ADR 0027, "Gitleaks is a pinned binary that a small script installs and runs".
+
+## Amendment, 2026-12-28 (P0-12)
+**`tools/gitleaks.py history` scans every commit,** and the `check` workflow runs it through `just scan-history`. It
+checks the install as `staged` does and uses the same rules and flags. It makes a mirror clone in a temporary folder and
+runs `gitleaks git` there, with these options for `git log`:
+`--all --full-history --text --no-textconv --diff-merges=separate`.
+
+**Why these.**
+- `--text` and `--no-textconv` make git show every file's text, whichever attributes file or text converter says
+  otherwise. `GIT_ATTR_SOURCE` would cover only the tracked `.gitattributes`.
+- `--diff-merges=separate` also shows what only a merge commit changed. A plain `git log -p` leaves that out.
+- A mirror has no files checked out, so Gitleaks finds no `.gitleaksignore` or `.gitleaks.toml` of the repository in it.
+- `GIT_NO_REPLACE_OBJECTS=1` keeps `git replace` from swapping a file's content, as in the staged scan.
+- `GIT_CONFIG_GLOBAL` set to the null device and `GIT_CONFIG_NOSYSTEM=1` keep the machine's git settings out of the
+  scan. With `color.ui=always`, Gitleaks can't parse git's output: it reads no commit, logs no error and exits with 0
+  (tried on 2026-12-28).
+- A shallow clone is refused, because its scan would pass without having read the history.
+- An error in Gitleaks' own log fails the scan. When its `git log` fails, 8.30.1 logs `ERR [git] fatal: ...`, then says
+  "no leaks found" and exits with 0 (tried on 2026-12-28).
+
+**Consequences.**
+- Harder: a finding in any fetched commit keeps every run red, and no later commit clears it. The scan sees a key only
+  after the push, so revoke a real key first. For a commit that can't be rewritten, the way out is a reviewed exception
+  in `tools/gitleaks.py`.
+- Limit: the default rules skip the same paths here as in the staged scan.

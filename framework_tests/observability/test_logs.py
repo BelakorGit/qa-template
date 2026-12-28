@@ -290,7 +290,8 @@ def test_logging_before_configure_logging_is_masked(tmp_path: Path) -> None:
         [sys.executable, "-c", UNCONFIGURED],
         cwd=tmp_path,
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
     )
 

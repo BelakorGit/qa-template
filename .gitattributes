@@ -1,0 +1,2 @@
+# LF on every system (section 0). Add nothing that hides a file's text from a diff, such as -diff or binary.
+* text=auto eol=lf

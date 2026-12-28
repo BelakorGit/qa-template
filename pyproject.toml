@@ -14,6 +14,10 @@ dev = [
     "pytest>=9.2",
     "ruff>=0.17.7",
 ]                              # later phase 0 tasks add the rest
+workflow-lint = [
+    "actionlint-py>=1.7.12.25",
+    "zizmor>=1.33.1",
+]
 
 [tool.uv]
 package = false
