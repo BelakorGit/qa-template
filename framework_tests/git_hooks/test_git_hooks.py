@@ -218,9 +218,17 @@ def test_a_hook_installed_on_the_other_side_of_a_shared_checkout_still_checks(re
     repo.install_hooks()
     hook = repo.root / ".git/hooks/pre-commit"
     elsewhere = tmp_path / "host/.venv/bin/prek"
-    text, replaced = re.subn(r"(?m)^PREK=.*$", f"PREK={elsewhere.as_posix()}", hook.read_text(encoding="utf-8"))
-    assert replaced == 1, text
-    hook.write_text(text, encoding="utf-8", newline="\n")  # sh can't run a script with CRLF
+    if hook.exists():
+        text, replaced = re.subn(r"(?m)^PREK=.*$", f"PREK={elsewhere.as_posix()}", hook.read_text(encoding="utf-8"))
+        assert replaced == 1, text
+        hook.write_text(text, encoding="utf-8", newline="\n")  # sh can't run a script with CRLF
+    else:
+        # With git 2.54 or later, prek registers a one-line command in the repository's config instead.
+        command = "hook.prek-managed-pre-commit.command"
+        registered = repo.git("config", "--local", command).rstrip("\n")
+        text, replaced = re.subn(r"^PREK=.*?(?=; \[ -x )", f"PREK={elsewhere.as_posix()}", registered)
+        assert replaced == 1, registered
+        repo.git("config", "--local", command, text)
     path = {"PATH": f"{os.environ['PATH']}{os.pathsep}{sysconfig.get_path('scripts')}"}
 
     repo.stage("app.cfg", CLEAN_LINE)
