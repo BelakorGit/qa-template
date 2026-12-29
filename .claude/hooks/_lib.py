@@ -467,6 +467,7 @@ class GitCall(NamedTuple):
     sub: str  # what git runs: the subcommand, the command an alias stands for, or "!<code>" for a shell alias
     args: list[Word]  # the words after the subcommand, an alias's own words first
     plain: bool  # `git <subcommand>` as a command of its own: nothing before git, no option, all on one line
+    configs: tuple[str, ...] = ()  # the `-c <name>=<value>` settings before the subcommand
 
 
 def git_alias(name: str, configs: list[str]) -> str | None:
@@ -501,7 +502,7 @@ def git_calls(text: str) -> list[GitCall]:
         sub, args = found[i].text, found[i + 1 :]
         alias = None if sub in GIT_BUILTINS else git_alias(sub, configs)
         if alias and alias.startswith("!"):
-            calls.append(GitCall(alias, args, plain=False))
+            calls.append(GitCall(alias, args, plain=False, configs=tuple(configs)))
             continue
         if alias and (expanded := shell_words(alias)):
             sub, args = expanded[0].text, [*expanded[1:], *args]
@@ -512,8 +513,21 @@ def git_calls(text: str) -> list[GitCall]:
             and alias is None
             and found[i].line == found[0].line
         )
-        calls.append(GitCall(sub, args, plain))
+        calls.append(GitCall(sub, args, plain, tuple(configs)))
     return calls
+
+
+# Since git 2.54 hooks can live in git config, and prek 0.6 registers its hook there: hook.prek-managed-<event>.*
+# and prek.managedHook. Setting one of those keys can switch the hook off, change its command or remove it.
+HOOK_SETTING = re.compile(r"(hook|prek)\.", re.IGNORECASE)
+
+
+def sets_a_hook(call: GitCall) -> bool:
+    """Whether a git command sets or removes a hook that git config holds: `-c hook.<name>.enabled=false` before any
+    subcommand, or `git config` on such a key, in any scope and spelling."""
+    if any(HOOK_SETTING.match(setting) for setting in call.configs):
+        return True
+    return call.sub == "config" and any(not word.op and HOOK_SETTING.match(word.text) for word in call.args)
 
 
 def runs_commit(text: str, depth: int = 0) -> bool:
@@ -978,7 +992,45 @@ def gained_skip(old: dict[str, Any], new: dict[str, Any]) -> bool:
     return "helper_skips" in old and new.get("helper_skips", 0) > old["helper_skips"]
 
 
-def weakened(old: dict[str, dict[str, Any]], new: dict[str, dict[str, Any]]) -> list[str]:
+GAINED_SKIP = "gained a skip or xfail"
+NAME_THE_SKIP = (
+    "A skip the person accepts is named in the task's Plan as `<path>::<test>`, or `<path>::<module>` for one outside "
+    "any test, and the person approves the plan again."
+)
+
+
+def no_skip_accepted(path: str, name: str) -> bool:
+    return False
+
+
+def plan_text(tid: str) -> str:
+    """The task's Plan section, the text a person approves."""
+    path = task_path(tid)
+    if not path.exists():
+        return ""
+    return md_section(parse_front_matter(path.read_text(encoding="utf-8"))[1], "Plan")
+
+
+def skips_the_plan_names(tid: str | None) -> Callable[[str, str], bool]:
+    """Which gained skips the person accepted: those the approved plan names as `<path>::<name>`.
+
+    P0-12 needed four skips that never fire on Linux, for Windows and for a project without .github/. The person
+    had approved them in the plan, but the gate couldn't tell, so the person had to commit around it. A name must
+    stand whole, so `test_a` doesn't cover `test_a_b`. `<module>` and `<helpers>` name the skips outside any test.
+    """
+    if not tid or not is_approved(tid):
+        return no_skip_accepted
+    text = plan_text(tid)
+
+    def accepted(path: str, name: str) -> bool:
+        return re.search(rf"(?<![\w./-]){re.escape(f'{path}::{name}')}(?![\w\[])", text) is not None
+
+    return accepted
+
+
+def weakened(
+    old: dict[str, dict[str, Any]], new: dict[str, dict[str, Any]], accepted: Callable[[str], bool] = lambda name: False
+) -> list[str]:
     problems = []
     for name, before in old.items():
         after = new.get(name)
@@ -987,18 +1039,21 @@ def weakened(old: dict[str, dict[str, Any]], new: dict[str, dict[str, Any]]) -> 
             continue
         if after["asserts"] < before["asserts"]:
             problems.append(f"{name} lost assertions ({before['asserts']} -> {after['asserts']})")
-        if gained_skip(before, after):
-            problems.append(f"{name} gained a skip or xfail")
+        if gained_skip(before, after) and not accepted(name):
+            problems.append(f"{name} {GAINED_SKIP}")
     return problems
 
 
-def changed_since_red(red: dict[str, dict[str, Any]], files: dict[str, Any]) -> list[str]:
+def changed_since_red(
+    red: dict[str, dict[str, Any]], files: dict[str, Any], accepted: Callable[[str, str], bool] = no_skip_accepted
+) -> list[str]:
     """What a red run never saw, comparing its tests with the snapshot's.
 
     A test that kept every assertion it had in the red run still fails on the code before the
     change, so more assertions are fine. A test added, removed, rewritten or newly skipped since
-    needs a red run of its own. `<module>` and `<helpers>` aren't tests: they only count skips, and
-    a red run from before the kit counted `<helpers>` has nothing to compare it with.
+    needs a red run of its own, unless the approved plan names the skip (`accepted`). `<module>`
+    and `<helpers>` aren't tests: they only count skips, and a red run from before the kit counted
+    `<helpers>` has nothing to compare it with.
     """
     problems = []
     for path in sorted(set(red) | set(files)):
@@ -1012,9 +1067,43 @@ def changed_since_red(red: dict[str, dict[str, Any]], files: dict[str, Any]) -> 
             old, new = before[name], after[name]
             if "assertions" not in old or Counter(old["assertions"]) - Counter(new.get("assertions", [])):
                 problems.append(f"{path}::{name} lost or changed an assertion it had in the red run")
-            if gained_skip(old, new):
-                problems.append(f"{path}::{name} gained a skip or xfail after the red run")
+            if gained_skip(old, new) and not accepted(path, name):
+                problems.append(f"{path}::{name} {GAINED_SKIP} after the red run")
     return problems
+
+
+def _without_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
+    first = body[0] if body else None
+    value = first.value if isinstance(first, ast.Expr) else None
+    is_doc = isinstance(value, ast.Constant) and isinstance(value.value, str)
+    return body[1:] if is_doc else body
+
+
+def scaffold_hash(source: str) -> str:
+    """A test file without its tests and docstrings: imports, constants, helpers, fixtures, the rest of each class.
+
+    The red run takes only the new and changed tests of a file that already existed while this stays the same, so
+    the tests it already had may pass; when it changes, they may behave differently, and the whole file runs.
+    """
+    try:
+        tree = ast.parse(source)
+    except SyntaxError:
+        return sha(source)
+
+    def strip(body: list[ast.stmt]) -> list[ast.stmt]:
+        kept: list[ast.stmt] = []
+        for node in _without_docstring(body):
+            if isinstance(node, FunctionNode) and node.name.startswith("test"):
+                continue
+            if isinstance(node, FunctionNode):
+                node.body = _without_docstring(node.body) or [ast.Pass()]
+            elif isinstance(node, ast.ClassDef):
+                node.body = strip(node.body) if node.name.startswith("Test") else _without_docstring(node.body)
+            kept.append(node)
+        return kept
+
+    tree.body = strip(tree.body)
+    return sha(ast.dump(tree))
 
 
 def plan_status(tid: str) -> str | None:

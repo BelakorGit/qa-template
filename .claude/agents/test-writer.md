@@ -14,7 +14,11 @@ tests go in framework_tests/, product tests in tests/, as the task's files say.
 
 Run them with `uv run pytest <paths> -q`: each must fail for the right reason (a missing name
 or wrong result counts; a syntax error or a broken fixture does not). Never weaken or delete an
-existing test; if one must change, say why in your summary.
+existing test; if one must change, say why in your summary. A test you add to an existing file is
+all the red run takes of it, unless you also change something beside its tests, such as a helper
+or a fixture: then it takes the whole file, and the tests already there must fail too, so put that
+change in a new file instead. A skip or xfail you add passes the commit gate only when the plan
+names the test.
 
 Return only the JSON record that .claude/schemas/record.schema.json describes, with "tests"
 listing the node IDs you wrote and "checked" listing the acceptance checks they cover.

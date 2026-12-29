@@ -91,6 +91,27 @@ AROUND_THE_HOOKS = {
         "git -c includeIf.gitdir:/.path=/x/config commit -m 'x [P1-01]'",
         ["git -c user.email=test@example.com log -1"],
     ),
+    # Since git 2.54 hooks can live in git config, and prek 0.6 registers its hook there (P0-12's CI).
+    "hook-in-config-switched-off": (
+        "git config --local hook.prek-managed-pre-commit.enabled false",
+        ["git config --get user.name", "git config user.email test@example.com"],
+    ),
+    "hook-in-config-for-one-command": (
+        "git -c hook.prek-managed-pre-commit.enabled=false merge main",
+        ["git -c user.name=Test log -1"],
+    ),
+    "hook-command-changed": (
+        "git config set HOOK.prek-managed-pre-commit.command true",
+        ["git log --grep=hook.fix -n 1"],
+    ),
+    "hook-removed": (
+        "git -C . config --remove-section hook.prek-managed-pre-commit",
+        ["git -C . config --list --show-origin"],
+    ),
+    "prek-registration-removed": (
+        "git config --global --unset-all prek.managedHook",
+        ["git config --global --get core.editor"],
+    ),
     "config-env": (
         "git --config-env=user.name=WHO commit -m 'x [P1-01]'",
         ["git --no-pager log -n 5"],

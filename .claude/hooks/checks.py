@@ -5,7 +5,8 @@
   full              the same on every tracked Python file (part of just check-kit)
   verify [green]    fast, then the task's tests three times in random order, one pytest run per
                     pytest configuration (just verify)
-  verify red        the test-writer's new tests must all fail before the code exists
+  verify red        the test-writer's new and changed tests must all fail before the code exists; a file
+                    that is new, or whose helpers or fixtures changed, runs whole
   config            lint the builder kit: settings, agents, skills, rules, policy and task files
   reviewers         the reviewers the current diff needs, one per line
   next [phase]      tasks whose dependencies are done
@@ -40,7 +41,9 @@ from _lib import (
     branch,
     change_hash,
     changed_files,
+    file_at,
     git,
+    has_head,
     is_test_path,
     next_ready,
     parse_front_matter,
@@ -49,8 +52,10 @@ from _lib import (
     project_environment,
     read_json,
     required_reviewers,
+    scaffold_hash,
     snapshot,
     task_problem,
+    test_signature,
 )
 
 STATUSES = {"todo", "planned", "approved", "blocked", "done"}
@@ -164,6 +169,30 @@ def config_groups(tests: list[str]) -> list[tuple[str, list[str]]]:
     return sorted(groups.items())
 
 
+def red_targets(files: list[str]) -> list[str]:
+    """What the red run must see fail: of a file that already existed, only its new and changed tests.
+
+    P0-12 found that a new test could never join a file whose tests already passed: the red run took the whole
+    file and refused every test that passed. A file the test-writer made runs whole, and so does one whose code
+    beside its tests changed, such as a helper or a fixture, since its old tests may then check something new.
+    """
+    targets = []
+    for path in files:
+        full = ROOT / path
+        now = full.read_text(encoding="utf-8") if full.is_file() else ""
+        before = file_at("HEAD", path) if has_head() else None
+        if before is None or scaffold_hash(before) != scaffold_hash(now):
+            targets.append(path)
+            continue
+        old, new = test_signature(before), test_signature(now)
+        targets += [
+            f"{path}::{name}"
+            for name, signature in new.items()
+            if not name.startswith("<") and old.get(name, {}).get("hash") != signature["hash"]
+        ]
+    return targets
+
+
 def unproven(tid: str | None, seen: dict[str, set[str]]) -> list[str]:
     """Tests whose red run doesn't prove them, read from the outcomes rather than the code, so a skip from a
     marker, a helper, a fixture or a conftest.py hook counts alike: one skipped in the red run that passes now,
@@ -199,10 +228,14 @@ def verify(mode: str) -> int:
         if not snap or not snap.get("files"):
             print("No test-writer snapshot for the active task: run the test-writer first.")
             return emit_result({**result, "status": "fail"})
+        targets = red_targets(sorted(snap["files"]))
+        if not targets:
+            print("The test-writer's files hold no new or changed test, so the red run has nothing to see fail.")
+            return emit_result({**result, "status": "fail"})
         found: dict[str, tuple[str, str]] = {}
         silent: list[str] = []
         with tempfile.TemporaryDirectory() as tmp:
-            for k, (folder, group) in enumerate(config_groups(sorted(snap["files"]))):
+            for k, (folder, group) in enumerate(config_groups(targets)):
                 junit = Path(tmp) / f"red-{k}.xml"
                 cmd = [*pytest_cmd(), *group, "-q", "-p", "no:cacheprovider", f"--junitxml={junit}"]
                 res = run(cmd)
