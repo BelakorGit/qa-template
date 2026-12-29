@@ -26,13 +26,17 @@ Work through these steps in order. Don't skip one, and change only the task's `f
 2. **Plan.** Replace the placeholder under `## Plan` with: the files you'll create or change, the
    approach in a few lines, each library API you'll rely on with its installed version (check the
    installed package or its official docs, never memory), and how each acceptance check will be
-   proven. Set `status: planned`. Spawn the **pattern-reviewer** on the plan and fix its blockers
+   proven. A test that is to gain a skip or xfail needs the person: name it in the plan as
+   `<path>::<test>`, or `<path>::<module>` for one outside any test, and give its reason a task id.
+   Set `status: planned`. Spawn the **pattern-reviewer** on the plan and fix its blockers
    and majors. Then stop and ask the person to read the plan and type `approve $0`.
 3. **Approval.** The prompt hook records it. Set `status: approved`. Changing the plan or `files`
    afterwards voids the approval, so ask again if you must.
 4. **Tests first.** Spawn the **test-writer** with the task id. Then spawn the **verifier** to run
-   `just verify red`: every new test must fail before the code exists. A test that already passes,
-   or is broken rather than red, goes back to the test-writer with the verifier's output.
+   `just verify red`: every new or changed test must fail before the code exists. Of a file that
+   already existed, the red run takes only those, unless its helpers or fixtures changed too: then
+   it takes the whole file. A test that already passes, or is broken rather than red, goes back to
+   the test-writer with the verifier's output.
 5. **Code.** Write the code and the docs the task names until its tests pass. Never edit the
    test-writer's tests; if one is wrong, send it back to the test-writer with the reason. A change
    your plan allows in an existing test file, made with Edit or Write, stays yours: the

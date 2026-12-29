@@ -7,11 +7,14 @@ Agents without Claude Code hooks run it by hand before committing:
 
 from __future__ import annotations
 
+import functools
 import re
 import shlex
 import sys
 
 from _lib import (
+    GAINED_SKIP,
+    NAME_THE_SKIP,
     ROOT,
     SERIOUS,
     STATE,
@@ -37,6 +40,7 @@ from _lib import (
     required_reviewers,
     runs_commit,
     sandbox_standins,
+    skips_the_plan_names,
     snapshot,
     split_shell,
     staged_standins,
@@ -195,6 +199,7 @@ def gate(
                 + "; ".join(f"{f.get('file')}:{f.get('line')} {str(f.get('message'))[:70]}" for f in serious[:3])
             )
 
+    accepted = skips_the_plan_names(tid)
     snap = snapshot(tid)
     if any(f.endswith(".py") and not is_test_path(f) for f in files) and not snap:
         problems.append(f"Python code changed, but the test-writer wrote no tests for {tid}.")
@@ -206,7 +211,7 @@ def gate(
                     "The test-writer's tests were never shown failing before the code existed; "
                     "run `just verify red` right after the test-writer."
                 )
-            elif unseen := changed_since_red(red["tests"], snap.get("files", {})):
+            elif unseen := changed_since_red(red["tests"], snap.get("files", {}), accepted):
                 problems.append(
                     "Tests changed after the red run in ways it never saw: "
                     + "; ".join(unseen[:5])
@@ -224,7 +229,10 @@ def gate(
             if before is not None:
                 full = ROOT / path
                 after = full.read_text(encoding="utf-8") if full.exists() else ""
-                problems += [f"{path}: {p}" for p in weakened(test_signature(before), test_signature(after))]
+                named = functools.partial(accepted, path)
+                problems += [f"{path}: {p}" for p in weakened(test_signature(before), test_signature(after), named)]
+    if any(GAINED_SKIP in p for p in problems):
+        problems.append(NAME_THE_SKIP)
 
     log = ROOT / rules["paths"]["log"]
     if tid not in (log.read_text(encoding="utf-8") if log.exists() else ""):

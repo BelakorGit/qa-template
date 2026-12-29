@@ -29,6 +29,7 @@ from _lib import (
     policy,
     read_event,
     rel,
+    sets_a_hook,
     shell_words,
     split_shell,
     substitutions,
@@ -50,6 +51,11 @@ COMMIT_PLAINLY = (
     "So no other command before or after it (no ;, &&, || or |), nothing before git (no VAR=value or a wrapper "
     "such as time or env), no git option or alias before commit, no line break between git and commit, no "
     "redirection into the repository, and not inside a subshell, a group, $(...), a heredoc or interpreter code."
+)
+HOOK_SETTINGS = (
+    "Never change, switch off or remove a git hook that git config holds, such as prek's "
+    "hook.prek-managed-pre-commit, or set one for a single command with -c: the git hooks are part of the gate. "
+    "A person installs them with `just setup`."
 )
 # `git commit` in interpreter code, such as subprocess.run(["git", "commit", ...])
 COMMIT_IN_CODE = re.compile(r"\bgit\b[\s\"',\[\]]*commit\b")
@@ -212,6 +218,8 @@ def git_problem(command: str, depth: int = 0) -> str | None:
                         f"`git {call.sub}` makes or rewrites commits without the pre-commit hook and the commit "
                         "gate. Each task is one new commit through the gate; ask the person if it's really needed."
                     )
+                elif sets_a_hook(call):
+                    return HOOK_SETTINGS
                 elif call.sub == "commit":
                     if depth or not call.plain or not alone(command):
                         return COMMIT_PLAINLY
