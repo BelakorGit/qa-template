@@ -1,0 +1,39 @@
+# Every check on every pull request and on main (section 16). check-windows.yml runs the product's checks on Windows.
+name: check
+on:
+  pull_request:
+  push:
+    branches: [main]
+permissions:
+  contents: read
+concurrency:
+  # A run on main gets a group of its own: in a shared one, GitHub drops a waiting run when a newer one queues.
+  # Workflows share their groups, so each has its own prefix.
+  group: check-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  check:
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+          fetch-depth: 0 # the history scan reads every commit
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13" # as in docker/Dockerfile
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Install just
+        run: uv tool install rust-just==1.59.0
+      # Before `just setup`, whose `uv sync` rewrites a stale lock file.
+      - name: Check the lock file
+        run: uv lock --check
+      - name: Set up
+        run: just setup
+      - name: Every check
+        run: just check
+      - name: Scan the whole history for secrets
+        run: just scan-history

@@ -7,7 +7,8 @@ on:
 permissions:
   contents: read
 concurrency:
-  group: claude-config-${{ github.ref }}
+  # A run on main gets a group of its own: in a shared one, GitHub drops a waiting run when a newer one queues.
+  group: claude-config-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
   cancel-in-progress: ${{ github.event_name == 'pull_request' }}
 jobs:
   builder-kit:
@@ -18,6 +19,8 @@ jobs:
         with:
           persist-credentials: false
       - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13" # as in docker/Dockerfile
       - name: Install just
         run: uv tool install rust-just
       - name: Hook tests, kit lint and task files

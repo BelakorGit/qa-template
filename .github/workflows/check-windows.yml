@@ -1,0 +1,44 @@
+# `just check` on Windows, every week (section 0). There it runs the product's checks, as the builder kit needs Linux,
+# macOS or WSL2. A pull request runs it only when it changes this file.
+name: check-windows
+on:
+  schedule:
+    - cron: "17 4 * * 1"
+  workflow_dispatch:
+  pull_request:
+    paths:
+      - ".github/workflows/check-windows.yml"
+permissions:
+  contents: read
+concurrency:
+  # Any run outside a pull request gets a group of its own. Workflows share their groups, so each has its own prefix.
+  group: check-windows-${{ github.event_name == 'pull_request' && github.ref || github.run_id }}
+  cancel-in-progress: ${{ github.event_name == 'pull_request' }}
+jobs:
+  check:
+    runs-on: windows-latest
+    timeout-minutes: 45
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+      - uses: astral-sh/setup-uv@36300bab3f61b84e19f32b6bd26b7897f3c7e951 # v10.4.2
+        with:
+          version: "0.13.13" # as in docker/Dockerfile
+      - uses: actions/setup-node@8fccf151e3ba8038c300f83b40c8fd1e94f9c5ce # v7.2.0
+        with:
+          node-version: "24"
+      - name: Install just
+        run: uv tool install rust-just==1.59.0
+      # The steps of `just setup` without its last one, which is the builder kit's. The lock check comes first, before
+      # `uv sync` can rewrite the lock, and also fetches the index data that the offline framework tests need.
+      - name: Check the lock file
+        run: uv lock --check --refresh
+      - name: Install the Python packages
+        run: uv sync
+      - name: Install the Node packages
+        run: npm ci --ignore-scripts
+      - name: Install Gitleaks
+        run: uv run --no-sync python tools/gitleaks.py install
+      - name: Every check that runs on Windows
+        run: just check

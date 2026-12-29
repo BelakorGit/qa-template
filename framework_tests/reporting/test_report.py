@@ -11,6 +11,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 from pathlib import Path
 
 import pytest
@@ -59,13 +60,24 @@ def add_report_files(folder: Path) -> None:
         shutil.copy(REPO_ROOT / name, folder / name)
     modules = REPO_ROOT / "node_modules"
     assert modules.is_dir(), "the repo has no node_modules: run `npm ci` first"
-    (folder / "node_modules").symlink_to(modules, target_is_directory=True)
+    link = folder / "node_modules"
+    if sys.platform == "win32":
+        # A symlink needs Developer Mode or extra rights there; a directory junction needs neither.
+        subprocess.run(["cmd", "/c", "mklink", "/J", str(link), str(modules)], capture_output=True, check=True)
+    else:
+        link.symlink_to(modules, target_is_directory=True)
 
 
 def build_report(folder: Path) -> subprocess.CompletedProcess[str]:
     """Run `just report build` in the project."""
     return subprocess.run(
-        ["just", "report", "build"], cwd=folder, capture_output=True, text=True, timeout=120, check=False
+        ["just", "report", "build"],
+        cwd=folder,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=120,
+        check=False,
     )
 
 
@@ -83,7 +95,7 @@ def test_a_sample_run_writes_results_and_just_report_builds_the_report(project: 
 
     # The exit code is the quality gate's verdict, which one test doesn't pass.
     assert (project.path / "reports/allure-report/index.html").is_file(), built.stdout + built.stderr
-    assert len((project.path / "reports/history.jsonl").read_text().splitlines()) == 1
+    assert len((project.path / "reports/history.jsonl").read_text(encoding="utf-8").splitlines()) == 1
 
 
 def test_a_run_that_collects_no_tests_fails_the_quality_gate(project: pytest.Pytester) -> None:

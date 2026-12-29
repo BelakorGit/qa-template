@@ -9,6 +9,7 @@ from __future__ import annotations
 import os
 import shutil
 import subprocess
+import sys
 import tomllib
 from pathlib import Path
 
@@ -33,14 +34,20 @@ build-backend = "uv_build"
 
 
 def _uv_env(venv: Path) -> dict[str, str]:
-    """Environment for uv: no inherited VIRTUAL_ENV or UV_* variables, and a venv inside the temp dir."""
-    env = {k: v for k, v in os.environ.items() if k != "VIRTUAL_ENV" and not k.startswith("UV_")}
+    """Environment for uv: a venv inside the temp dir, and no inherited VIRTUAL_ENV or UV_* variables but two.
+
+    setup-uv sets those two in CI. They say where uv's cache and its Pythons are, which it can't fetch again offline.
+    """
+    kept = ("UV_CACHE_DIR", "UV_PYTHON_INSTALL_DIR")
+    env = {k: v for k, v in os.environ.items() if k in kept or (k != "VIRTUAL_ENV" and not k.startswith("UV_"))}
     env["UV_PROJECT_ENVIRONMENT"] = str(venv)
     return env
 
 
 def _run(args: list[str], cwd: Path, env: dict[str, str]) -> subprocess.CompletedProcess[str]:
-    return subprocess.run(args, cwd=cwd, env=env, capture_output=True, text=True, check=False, timeout=300)
+    return subprocess.run(
+        args, cwd=cwd, env=env, capture_output=True, encoding="utf-8", errors="replace", check=False, timeout=300
+    )
 
 
 def _output(result: subprocess.CompletedProcess[str]) -> str:
@@ -48,7 +55,7 @@ def _output(result: subprocess.CompletedProcess[str]) -> str:
 
 
 def _venv_python(venv: Path) -> Path:
-    return venv / "bin" / "python"
+    return venv / "Scripts" / "python.exe" if sys.platform == "win32" else venv / "bin" / "python"
 
 
 def _is_installed(venv: Path, module: str) -> bool:
@@ -97,7 +104,7 @@ def test_workspace_syncs_on_python_314_and_imports_qakit_and_sut(workspace: Work
     version = subprocess.run(
         [str(_venv_python(workspace.venv)), "-c", "import sys; print('%d.%d' % sys.version_info[:2])"],
         capture_output=True,
-        text=True,
+        encoding="utf-8",
         check=False,
         timeout=60,
     )

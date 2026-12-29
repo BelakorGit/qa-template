@@ -32,7 +32,14 @@ BLOCK_END = "<!-- builder-only:end -->"
 def _just(*args: str) -> subprocess.CompletedProcess[str]:
     env = {k: v for k, v in os.environ.items() if not k.startswith("JUST_") and k not in INHERITED}
     result = subprocess.run(
-        ["just", *args], cwd=REPO_ROOT, env=env, capture_output=True, text=True, check=False, timeout=60
+        ["just", *args],
+        cwd=REPO_ROOT,
+        env=env,
+        capture_output=True,
+        encoding="utf-8",
+        errors="replace",
+        check=False,
+        timeout=60,
     )
     assert result.returncode == 0, f"just {' '.join(args)} failed:\n{result.stdout}{result.stderr}"
     return result

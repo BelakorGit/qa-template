@@ -307,7 +307,8 @@ def _setup_commands(root: Path, hook: str | None, extra: dict[str, str]) -> list
         cwd=root,
         env={**env, **extra},
         capture_output=True,
-        text=True,
+        encoding="utf-8",
+        errors="replace",
         check=False,
         timeout=60,
     )
@@ -420,6 +421,8 @@ def test_no_echo_in_the_check_script_hides_a_failing_command() -> None:
     assert [line for line in lines if re.search(r"(?<![\w-])echo(?![\w-]).*\$\(", line)] == []
 
 
+needs_bash = pytest.mark.skipif(sys.platform == "win32", reason="docker/check.sh needs bash (P0-12)")
+
 SUCCESS = "The runner image works."
 BUILD = ["build", "--file", DOCKERFILE]
 FAKE_DOCKER = """#!{python}
@@ -469,6 +472,7 @@ def _run_check_script(tmp_path: Path, failing: str = "") -> tuple[subprocess.Com
     return result, calls
 
 
+@needs_bash
 def test_the_check_script_fails_when_the_image_does_not_build(tmp_path: Path) -> None:
     """A proof that passes although the build failed proves nothing, and there is then no image to run."""
     result, calls = _run_check_script(tmp_path, failing="build")
@@ -480,6 +484,7 @@ def test_the_check_script_fails_when_the_image_does_not_build(tmp_path: Path) ->
     assert SUCCESS not in output
 
 
+@needs_bash
 def test_the_check_script_fails_when_the_image_does_not_run(tmp_path: Path) -> None:
     """The image builds but its checks fail inside it, so the script fails too."""
     result, calls = _run_check_script(tmp_path, failing="run")
@@ -491,6 +496,7 @@ def test_the_check_script_fails_when_the_image_does_not_run(tmp_path: Path) -> N
     assert SUCCESS not in output
 
 
+@needs_bash
 def test_the_check_script_succeeds_after_asking_just_its_version_in_the_image(tmp_path: Path) -> None:
     """When docker succeeds throughout, the script runs `just --version` in the image and says that it works."""
     result, calls = _run_check_script(tmp_path)
