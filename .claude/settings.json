@@ -11,7 +11,11 @@
     "ask": [
       "Bash(git push *)", "Bash(gh pr create *)", "Bash(uv add *)", "Bash(uv remove *)",
       "Edit(/.claude/**)", "Edit(/CLAUDE.md)", "Edit(/AGENTS.md)", "Edit(/REVIEW.md)",
-      "Edit(/justfile)", "Edit(/docs/blueprint/**)", "Edit(/.github/**)"
+      "Edit(/justfile)", "Edit(/docs/blueprint/**)", "Edit(/.github/**)",
+      "Edit(/**/ruff.toml)", "Edit(/**/.ruff.toml)", "Edit(/pyrightconfig.json)", "Edit(/.pre-commit-config.yaml)",
+      "Edit(/prek.toml)", "Edit(/**/pytest.ini)", "Edit(/**/.pytest.ini)", "Edit(/**/tox.ini)", "Edit(/**/setup.cfg)",
+      "Edit(/.gitleaks.toml)", "Edit(/.gitleaksignore)", "Edit(/tools/gitleaks.py)", "Edit(/docker/check.sh)",
+      "Edit(/.devcontainer/**)", "Edit(/.devcontainer.json)"
     ],
     "deny": [
       "Read(./.env)", "Read(./.env.*)", "Read(./secrets/**)", "Bash(curl *)", "Bash(wget *)"
@@ -49,6 +53,10 @@
       { "matcher": "Bash",
         "hooks": [{ "type": "command", "if": "Bash(just verify*)", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/record.py"], "timeout": 30 }] }
     ],
+    "SubagentStart": [
+      { "matcher": "code-reviewer|pattern-reviewer|security-reviewer|verifier",
+        "hooks": [{ "type": "command", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/record.py"], "timeout": 30 }] }
+    ],
     "SubagentStop": [
       { "matcher": "test-writer|code-reviewer|pattern-reviewer|security-reviewer|verifier",
         "hooks": [{ "type": "command", "command": "python3", "args": ["${CLAUDE_PROJECT_DIR}/.claude/hooks/record.py"], "timeout": 30 }] }
@@ -63,7 +71,7 @@
       "allowWrite": ["~/.cache/uv", "~/Library/Caches/uv", "~/.local/share/uv", "~/.cache/prek"],
       "denyWrite": [".claude", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "docs/blueprint", ".github",
                     ".pre-commit-config.yaml", "tools/gitleaks.py", "docker/check.sh", ".devcontainer",
-                    ".devcontainer.json"]
+                    ".devcontainer.json", "docs/progress/tasks", "tests/ruff.toml", "framework_tests/pytest.ini"]
     },
     "network": {
       "allowedDomains": ["pypi.org", "files.pythonhosted.org", "github.com", "api.github.com",

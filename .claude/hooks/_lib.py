@@ -6,6 +6,7 @@ Standard library only, so every hook runs with plain python3 before any `uv sync
 from __future__ import annotations
 
 import ast
+import copy
 import datetime as dt
 import fnmatch
 import hashlib
@@ -468,6 +469,7 @@ class GitCall(NamedTuple):
     args: list[Word]  # the words after the subcommand, an alias's own words first
     plain: bool  # `git <subcommand>` as a command of its own: nothing before git, no option, all on one line
     configs: tuple[str, ...] = ()  # the `-c <name>=<value>` settings before the subcommand
+    chdir: tuple[str, ...] = ()  # the folders of `-C <path>` and `--work-tree`, from which git reads its paths
 
 
 def git_alias(name: str, configs: list[str]) -> str | None:
@@ -490,11 +492,17 @@ def git_calls(text: str) -> list[GitCall]:
     for k, word in enumerate(found):
         if word.op or (word.text != "git" and not word.text.endswith("/git")):
             continue
-        i, configs = k + 1, []
+        i, configs, chdir = k + 1, [], []
         while i < len(found) and not found[i].op and found[i].text.startswith("-"):
-            if found[i].text in GIT_OPTIONS_WITH_VALUE:
-                if found[i].text == "-c" and i + 1 < len(found):
-                    configs.append(found[i + 1].text)
+            option = found[i].text
+            if option.startswith("--work-tree="):
+                chdir.append(option.partition("=")[2])
+            if option in GIT_OPTIONS_WITH_VALUE:
+                value = found[i + 1].text if i + 1 < len(found) else ""
+                if option == "-c":
+                    configs.append(value)
+                elif option in ("-C", "--work-tree"):
+                    chdir.append(value)
                 i += 1
             i += 1
         if i >= len(found) or found[i].op:
@@ -502,7 +510,7 @@ def git_calls(text: str) -> list[GitCall]:
         sub, args = found[i].text, found[i + 1 :]
         alias = None if sub in GIT_BUILTINS else git_alias(sub, configs)
         if alias and alias.startswith("!"):
-            calls.append(GitCall(alias, args, plain=False, configs=tuple(configs)))
+            calls.append(GitCall(alias, args, plain=False, configs=tuple(configs), chdir=tuple(chdir)))
             continue
         if alias and (expanded := shell_words(alias)):
             sub, args = expanded[0].text, [*expanded[1:], *args]
@@ -513,21 +521,60 @@ def git_calls(text: str) -> list[GitCall]:
             and alias is None
             and found[i].line == found[0].line
         )
-        calls.append(GitCall(sub, args, plain, tuple(configs)))
+        calls.append(GitCall(sub, args, plain, tuple(configs), tuple(chdir)))
     return calls
 
 
 # Since git 2.54 hooks can live in git config, and prek 0.6 registers its hook there: hook.prek-managed-<event>.*
-# and prek.managedHook. Setting one of those keys can switch the hook off, change its command or remove it.
+# and prek.managedHook. Setting one of those keys can switch the hook off, change its command or remove it, and so
+# can removing or renaming the section that holds them, such as `git config --remove-section prek`.
 HOOK_SETTING = re.compile(r"(hook|prek)\.", re.IGNORECASE)
+HOOK_SECTION = re.compile(r"(hook|prek)(\.|$)", re.IGNORECASE)
+# How `git config` changes or reads a key: its old options, also shortened as git allows, and the subcommands of
+# git 2.46. An editor can change any key.
+CONFIG_CHANGES = ("--add", "--replace-all", "--unset", "--unset-all", "--remove-section", "--rename-section", "--edit")
+CONFIG_CHANGE_COMMANDS = frozenset(("set", "unset", "rename-section", "remove-section", "edit"))
+CONFIG_READS = frozenset(
+    ("--get", "--get-all", "--get-regexp", "--get-urlmatch", "--get-color", "--get-colorbool", "--list", "-l")
+)
+CONFIG_READ_COMMANDS = frozenset(("get", "list"))
+# Options of `git config` that take the next word as their value
+CONFIG_WITH_VALUE = frozenset(("-f", "--file", "--blob", "--type", "--default", "--comment", "--value"))
+
+
+def abbreviates(given: str, names: Iterable[str], shortest: int = 3) -> bool:
+    """Whether a long option as typed, without its `=value`, is one of these names or a prefix git takes for one."""
+    given = given.partition("=")[0]
+    return given.startswith("--") and len(given) >= shortest and any(name.startswith(given) for name in names)
 
 
 def sets_a_hook(call: GitCall) -> bool:
     """Whether a git command sets or removes a hook that git config holds: `-c hook.<name>.enabled=false` before any
-    subcommand, or `git config` on such a key, in any scope and spelling."""
+    subcommand, or `git config` that changes such a key or its section, in any scope and spelling. Reading one, as
+    `git config --get` or `git config list` do, changes nothing."""
     if any(HOOK_SETTING.match(setting) for setting in call.configs):
         return True
-    return call.sub == "config" and any(not word.op and HOOK_SETTING.match(word.text) for word in call.args)
+    args = argv(call.args) if call.sub == "config" else []
+    return any(HOOK_SECTION.match(arg) for arg in args) and config_changes(args)
+
+
+def config_changes(args: list[str]) -> bool:
+    """Whether `git config` with these arguments changes a key or a section rather than reads one."""
+    names, i = [], 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if arg in CONFIG_WITH_VALUE:
+            i += 1
+        elif not arg.startswith("-"):
+            names.append(arg)
+    if "-e" in args or any(abbreviates(arg, CONFIG_CHANGES, 4) for arg in args):
+        return True
+    if names[:1] and names[0] in CONFIG_CHANGE_COMMANDS:
+        return True
+    if (names[:1] and names[0] in CONFIG_READ_COMMANDS) or any(arg.partition("=")[0] in CONFIG_READS for arg in args):
+        return False
+    return len(names) != 1  # `git config <key>` reads the key; `git config <key> <value>` sets it
 
 
 def runs_commit(text: str, depth: int = 0) -> bool:
@@ -560,38 +607,73 @@ COMMIT_LONG_WITH_VALUE = frozenset(
 )
 NO_VERIFY = "Never skip the git hooks: -n and --no-verify, also shortened or in a group such as -anm, skip them."
 AMEND = "Don't amend, also shortened as --am: each task is one new commit through the gate."
+# A path makes git commit that file as it is in the working tree, and -o, -i, -p, --interactive and a pathspec file
+# choose content too: the commit would hold other content than the diff that was verified and reviewed.
+ONLY_THE_INDEX = (
+    "Commit what is staged, as it is: no path after the message, and no -o/--only, -i/--include, -p/--patch, "
+    "--interactive or --pathspec-from-file. They make git commit other content than the diff that was verified and "
+    "reviewed."
+)
+OWN_SUBJECT = "No --fixup or --squash: git then writes a subject of its own in place of the one the gate read."
+COMMIT_PICKS = ("--only", "--include", "--interactive", "--patch", "--pathspec-from-file", "--pathspec-file-nul")
+COMMIT_OWN_SUBJECT = ("--fixup", "--squash")
+COMMIT_SHORT_PICKS = "oip"
 
 
 def commit_flag_problems(args: list[str]) -> list[str]:
-    """What in `git commit`'s arguments skips the hooks or amends: -n, alone or in a group of short options, and
-    --no-verify and --amend, also shortened as git allows. An option's value, such as a message, is no option."""
+    """What in `git commit`'s arguments skips the hooks, amends, or commits other content or another subject than
+    the gate checked: -n, -o, -i or -p, alone or in a group of short options; --no-verify, --amend, --only, --include,
+    --interactive, --patch, the pathspec options, --fixup and --squash, also shortened as git allows; and any path,
+    also after `--`. An option's value, such as a message, is no option and no path."""
     problems: list[str] = []
     i = 0
     while i < len(args):
         arg = args[i]
         i += 1
         if arg == "--":
+            problems += [ONLY_THE_INDEX] if args[i:] else []
             break
         if arg.startswith("--"):
-            name = arg.partition("=")[0]
-            if len(name) >= len("--no-veri") and "--no-verify".startswith(name):
-                problems.append(NO_VERIFY)
-            elif len(name) >= len("--am") and "--amend".startswith(name):
-                problems.append(AMEND)
-            elif name in COMMIT_LONG_WITH_VALUE and "=" not in arg:
-                i += 1
-        elif arg.startswith("-"):
-            for pos in range(1, len(arg)):
-                if arg[pos] == "n":
-                    problems.append(NO_VERIFY)
-                    break
-                if arg[pos] in COMMIT_VALUE_FLAGS:
-                    if pos == len(arg) - 1:
-                        i += 1
-                    break
-                if arg[pos] in "uS":  # an optional value, only ever attached
-                    break
-    return problems
+            problem, takes_value = _long_commit_option(arg)
+            problems += [problem] if problem else []
+        elif arg.startswith("-") and len(arg) > 1:
+            problem, takes_value = _short_commit_options(arg)
+            problems += [problem] if problem else []
+        else:
+            problems.append(ONLY_THE_INDEX)  # a path
+            takes_value = False
+        i += 1 if takes_value else 0
+    return list(dict.fromkeys(problems))
+
+
+def _long_commit_option(arg: str) -> tuple[str | None, bool]:
+    """One long option of git commit: (what's wrong with it, whether the next word is its value)."""
+    name = arg.partition("=")[0]
+    takes_value = "=" not in arg and abbreviates(name, COMMIT_LONG_WITH_VALUE)
+    if len(name) >= len("--no-veri") and "--no-verify".startswith(name):
+        return NO_VERIFY, takes_value
+    if len(name) >= len("--am") and "--amend".startswith(name):
+        return AMEND, takes_value
+    if abbreviates(name, COMMIT_PICKS):
+        return ONLY_THE_INDEX, takes_value
+    if abbreviates(name, COMMIT_OWN_SUBJECT):
+        return OWN_SUBJECT, takes_value
+    return None, takes_value
+
+
+def _short_commit_options(arg: str) -> tuple[str | None, bool]:
+    """A group of short options of git commit, such as -anm: (what's wrong with it, whether the next word is the value
+    of its last option)."""
+    for pos in range(1, len(arg)):
+        if arg[pos] == "n":
+            return NO_VERIFY, False
+        if arg[pos] in COMMIT_SHORT_PICKS:
+            return ONLY_THE_INDEX, False
+        if arg[pos] in COMMIT_VALUE_FLAGS:
+            return None, pos == len(arg) - 1
+        if arg[pos] in "uS":  # an optional value, only ever attached
+            return None, False
+    return None, False
 
 
 # --- the project's environment ---------------------------------------------------------------
@@ -906,6 +988,21 @@ def _is_skip(node: ast.AST) -> bool:
     return isinstance(node, (ast.Call, ast.Attribute)) and _name(node) in SKIP_NAMES
 
 
+# A ticket id, as the section 8 ban on skips without one reads it: BUG-123, or a task id such as P0-12
+TICKET = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
+
+
+def _tickets(nodes: Iterable[ast.AST]) -> set[str]:
+    """The ticket ids in the text of the skip and xfail calls among these nodes, such as in a reason."""
+    found: set[str] = set()
+    for node in nodes:
+        if isinstance(node, ast.Call) and _is_skip(node):
+            for inner in ast.walk(node):
+                if isinstance(inner, ast.Constant) and isinstance(inner.value, str):
+                    found |= set(TICKET.findall(inner.value))
+    return found
+
+
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
 
 
@@ -918,38 +1015,47 @@ def _helpers(tree: ast.Module) -> list[FunctionNode]:
     return found
 
 
-def _skipping_names(tree: ast.Module) -> set[str]:
-    """Module-level names that skip the tests that use them: a marker kept in a variable, or a helper or fixture
-    that holds a skip, such as `def needs_docker(): pytest.skip(...)`."""
-    names = {fn.name for fn in _helpers(tree) if any(map(_is_skip, ast.walk(fn)))}
+def _skipping_names(tree: ast.Module) -> dict[str, set[str]]:
+    """Module-level names that skip the tests that use them, with the tickets their skips name: a marker kept in a
+    variable, or a helper or fixture that holds a skip, such as `def needs_docker(): pytest.skip(...)`."""
+    names = {fn.name: _tickets(ast.walk(fn)) for fn in _helpers(tree) if any(map(_is_skip, ast.walk(fn)))}
     for stmt in tree.body:
         if isinstance(stmt, ast.Assign | ast.AnnAssign) and any(map(_is_skip, ast.walk(stmt))):
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-            names |= {t.id for t in targets if isinstance(t, ast.Name)}
+            names |= {t.id: _tickets(ast.walk(stmt)) for t in targets if isinstance(t, ast.Name)}
     return names
 
 
-def _uses(node: FunctionNode, names: set[str]) -> int:
-    """How many of those names a test uses: in its body or decorators, as a fixture argument or in usefixtures.
-    Each counts once, so using the same fixture more often isn't a new skip."""
+def _used(node: FunctionNode, names: Iterable[str]) -> set[str]:
+    """Which of those names a test uses: in its body or decorators, as a fixture argument or in usefixtures."""
+    names = set(names)
     if not names:
-        return 0
+        return set()
     args = node.args
     used = {n.id for n in ast.walk(node) if isinstance(n, ast.Name)}
     used |= {a.arg for a in (*args.posonlyargs, *args.args, *args.kwonlyargs)}
     for deco in node.decorator_list:
         if isinstance(deco, ast.Call) and _name(deco) == "usefixtures":
             used |= {a.value for a in deco.args if isinstance(a, ast.Constant) and isinstance(a.value, str)}
-    return len(used & names)
+    return used & names
+
+
+def _code_hash(node: FunctionNode) -> str:
+    """A test's hash without its docstring: a reworded docstring changes no test."""
+    bare = copy.copy(node)
+    bare.body = _without_docstring(node.body) or [ast.Pass()]
+    return sha(ast.dump(bare))
 
 
 def test_signature(source: str) -> dict[str, dict[str, Any]]:
-    """Per test function: its assertions, skip or xfail markers and a formatting-blind hash.
+    """Per test function: its assertions, skip or xfail markers, the tickets they name and a formatting-blind hash.
 
-    `skips` counts the markers and calls in the test itself, `helper_skips` its uses of a module-level name that
-    skips (see _skipping_names). `<module>` counts the skips outside any function, and `<helpers>` those inside
-    the helpers and fixtures, so a skip added to one of them is seen too. A fixture from a conftest.py elsewhere
-    stays out of sight here; `just verify` compares each test's outcome with the red run's for that.
+    `skips` counts the markers and calls in the test itself and in its classes' decorators and bodies,
+    `helper_skips` its uses of a module-level name that skips (see _skipping_names); each name counts once, so using
+    the same fixture more often isn't a new skip. `<module>` counts the skips outside any function and class, and
+    `<helpers>` those inside the helpers and fixtures, so a skip added to one of them is seen too. A fixture from a
+    conftest.py elsewhere stays out of sight here; `just verify` compares each test's outcome with the red run's for
+    that. A test in a nested class is named with every class, as pytest names it: `TestA::TestB::test_c`.
     """
     try:
         tree = ast.parse(source)
@@ -957,27 +1063,43 @@ def test_signature(source: str) -> dict[str, dict[str, Any]]:
         return {}
     found: dict[str, dict[str, Any]] = {}
     skipping = _skipping_names(tree)
+    defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
 
-    def visit(body: list[ast.stmt], prefix: str = "") -> None:
+    def visit(body: list[ast.stmt], prefix: str = "", inherited: tuple[ast.AST, ...] = ()) -> None:
         for node in body:
             if isinstance(node, ast.ClassDef) and node.name.startswith("Test"):
-                visit(node.body, f"{node.name}::")
+                marks = [n for deco in node.decorator_list for n in ast.walk(deco)]
+                marks += [n for stmt in node.body if not isinstance(stmt, defs) for n in ast.walk(stmt)]
+                visit(node.body, f"{prefix}{node.name}::", (*inherited, *marks))
             elif isinstance(node, FunctionNode) and node.name.startswith("test"):
                 inner = list(ast.walk(node))
+                used = _used(node, skipping)
                 found[prefix + node.name] = {
                     "asserts": sum(map(_is_assert, inner)),
                     "assertions": sorted(ast.unparse(n) for n in inner if _is_assert(n)),
-                    "skips": sum(map(_is_skip, inner)),
-                    "helper_skips": _uses(node, skipping),
-                    "hash": sha(ast.dump(node)),
+                    "skips": sum(map(_is_skip, (*inherited, *inner))),
+                    "helper_skips": len(used),
+                    "tickets": sorted(_tickets((*inherited, *inner)).union(*(skipping[name] for name in used))),
+                    "hash": _code_hash(node),
                 }
 
     visit(tree.body)
-    defs = (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef)
-    module_skips = sum(_is_skip(n) for stmt in tree.body if not isinstance(stmt, defs) for n in ast.walk(stmt))
-    found["<module>"] = {"asserts": 0, "assertions": [], "skips": module_skips, "hash": ""}
-    helper_skips = sum(_is_skip(n) for fn in _helpers(tree) for n in ast.walk(fn))
-    found["<helpers>"] = {"asserts": 0, "assertions": [], "skips": helper_skips, "hash": ""}
+    outside = [n for stmt in tree.body if not isinstance(stmt, defs) for n in ast.walk(stmt)]
+    found["<module>"] = {
+        "asserts": 0,
+        "assertions": [],
+        "skips": sum(map(_is_skip, outside)),
+        "tickets": sorted(_tickets(outside)),
+        "hash": "",
+    }
+    in_helpers = [n for fn in _helpers(tree) for n in ast.walk(fn)]
+    found["<helpers>"] = {
+        "asserts": 0,
+        "assertions": [],
+        "skips": sum(map(_is_skip, in_helpers)),
+        "tickets": sorted(_tickets(in_helpers)),
+        "hash": "",
+    }
     return found
 
 
@@ -994,12 +1116,16 @@ def gained_skip(old: dict[str, Any], new: dict[str, Any]) -> bool:
 
 GAINED_SKIP = "gained a skip or xfail"
 NAME_THE_SKIP = (
-    "A skip the person accepts is named in the task's Plan as `<path>::<test>`, or `<path>::<module>` for one outside "
-    "any test, and the person approves the plan again."
+    'A skip the person accepts names its ticket in its reason, such as `reason="needs bash (P0-12)"`, and one '
+    "sentence of the task's Plan names it, says skip and gives the same ticket: `<path>::<test>`, or "
+    "`<path>::<module>` for one outside any test. Then the person approves the plan again."
 )
+# The word a plan item uses for the skip it accepts
+SKIP_WORD = re.compile(r"\b(skip\w*|xfail\w*)\b", re.IGNORECASE)
+Accepted = Callable[[str, str, dict[str, Any]], bool]
 
 
-def no_skip_accepted(path: str, name: str) -> bool:
+def no_skip_accepted(path: str, name: str, info: dict[str, Any]) -> bool:
     return False
 
 
@@ -1011,25 +1137,48 @@ def plan_text(tid: str) -> str:
     return md_section(parse_front_matter(path.read_text(encoding="utf-8"))[1], "Plan")
 
 
-def skips_the_plan_names(tid: str | None) -> Callable[[str, str], bool]:
-    """Which gained skips the person accepted: those the approved plan names as `<path>::<name>`.
+def plan_statements(text: str) -> list[str]:
+    """The Plan's sentences, each on one line: a list item or paragraph may span lines, and a sentence ends at a
+    full stop, question or exclamation mark followed by a space, as a person reads it."""
+    items: list[list[str]] = []
+    for line in text.splitlines():
+        if not line.strip():
+            items.append([])
+        elif not items or re.match(r"\s*([-*+]|\d+[.)])\s", line):
+            items.append([line.strip()])
+        else:
+            items[-1].append(line.strip())
+    return [sentence for item in items if item for sentence in re.split(r"(?<=[.!?])\s+", " ".join(item))]
+
+
+def skips_the_plan_names(tid: str | None) -> Accepted:
+    """Which gained skips the person accepted: those whose reason names a ticket, when one sentence of the approved
+    plan names the skip as `<path>::<name>`, says skip or xfail, and gives the same ticket.
 
     P0-12 needed four skips that never fire on Linux, for Windows and for a project without .github/. The person
-    had approved them in the plan, but the gate couldn't tell, so the person had to commit around it. A name must
-    stand whole, so `test_a` doesn't cover `test_a_b`. `<module>` and `<helpers>` name the skips outside any test.
+    had approved them in the plan, but the gate couldn't tell, so the person had to commit around it. The phase 0
+    gate found that any mention passed, also one that named the test as proof of the change, and that no ticket
+    was needed, though section 8 asks for one. A name must stand whole, so `test_a` doesn't cover `test_a_b`.
+    `<module>` and `<helpers>` name the skips outside any test.
     """
     if not tid or not is_approved(tid):
         return no_skip_accepted
-    text = plan_text(tid)
+    statements = plan_statements(plan_text(tid))
 
-    def accepted(path: str, name: str) -> bool:
-        return re.search(rf"(?<![\w./-]){re.escape(f'{path}::{name}')}(?![\w\[])", text) is not None
+    def accepted(path: str, name: str, info: dict[str, Any]) -> bool:
+        node = re.compile(rf"(?<![\w./-]){re.escape(f'{path}::{name}')}(?![\w\[])")
+        tickets = set(info.get("tickets", []))
+        return any(
+            node.search(said) and SKIP_WORD.search(said) and tickets & set(TICKET.findall(said)) for said in statements
+        )
 
     return accepted
 
 
 def weakened(
-    old: dict[str, dict[str, Any]], new: dict[str, dict[str, Any]], accepted: Callable[[str], bool] = lambda name: False
+    old: dict[str, dict[str, Any]],
+    new: dict[str, dict[str, Any]],
+    accepted: Callable[[str, dict[str, Any]], bool] = lambda name, info: False,
 ) -> list[str]:
     problems = []
     for name, before in old.items():
@@ -1039,13 +1188,17 @@ def weakened(
             continue
         if after["asserts"] < before["asserts"]:
             problems.append(f"{name} lost assertions ({before['asserts']} -> {after['asserts']})")
-        if gained_skip(before, after) and not accepted(name):
+        if gained_skip(before, after) and not accepted(name, after):
             problems.append(f"{name} {GAINED_SKIP}")
     return problems
 
 
 def changed_since_red(
-    red: dict[str, dict[str, Any]], files: dict[str, Any], accepted: Callable[[str, str], bool] = no_skip_accepted
+    red: dict[str, dict[str, Any]],
+    files: dict[str, Any],
+    accepted: Accepted = no_skip_accepted,
+    unrun: dict[str, dict[str, str]] | None = None,
+    scaffolds: dict[str, str] | None = None,
 ) -> list[str]:
     """What a red run never saw, comparing its tests with the snapshot's.
 
@@ -1054,20 +1207,38 @@ def changed_since_red(
     needs a red run of its own, unless the approved plan names the skip (`accepted`). `<module>`
     and `<helpers>` aren't tests: they only count skips, and a red run from before the kit counted
     `<helpers>` has nothing to compare it with.
+
+    The red run takes only the new and changed tests of a file that already existed. `unrun` holds the hashes of the
+    other tests it didn't run, and `scaffolds` the helpers and fixtures of such a file as the red run saw them:
+    since the phase 0 gate, a change to either after the red run needs a red run of its own too, as nothing has
+    seen the changed test, or the old tests that use the changed helper, fail.
     """
+    unrun, scaffolds = unrun or {}, scaffolds or {}
     problems = []
     for path in sorted(set(red) | set(files)):
         before = red.get(path, {})
-        after = (files.get(path) or {}).get("functions", {})
+        info = files.get(path) or {}
+        after = info.get("functions", {})
+        not_run = unrun.get(path, {})
         tests_before = {n for n in before if not n.startswith("<")}
         tests_after = {n for n in after if not n.startswith("<")}
-        problems.extend(f"{path}::{n} was added after the red run" for n in sorted(tests_after - tests_before))
+        added = tests_after - tests_before - set(not_run)
+        problems.extend(f"{path}::{n} was added after the red run" for n in sorted(added))
         problems.extend(f"{path}::{n} was removed after the red run" for n in sorted(tests_before - tests_after))
+        problems.extend(
+            f"{path}::{n} changed after the red run, which didn't run it"
+            for n in sorted(set(not_run) & tests_after)
+            if after[n].get("hash") != not_run[n]
+        )
+        if path in scaffolds and info.get("scaffold") not in (None, scaffolds[path]):
+            problems.append(
+                f"{path}: its helpers or fixtures changed after the red run, which left some of its tests out"
+            )
         for name in sorted(set(before) & set(after)):
             old, new = before[name], after[name]
             if "assertions" not in old or Counter(old["assertions"]) - Counter(new.get("assertions", [])):
                 problems.append(f"{path}::{name} lost or changed an assertion it had in the red run")
-            if gained_skip(old, new) and not accepted(path, name):
+            if gained_skip(old, new) and not accepted(path, name, new):
                 problems.append(f"{path}::{name} {GAINED_SKIP} after the red run")
     return problems
 
@@ -1079,11 +1250,14 @@ def _without_docstring(body: list[ast.stmt]) -> list[ast.stmt]:
     return body[1:] if is_doc else body
 
 
-def scaffold_hash(source: str) -> str:
+def scaffold_hash(source: str, imports: bool = True) -> str:
     """A test file without its tests and docstrings: imports, constants, helpers, fixtures, the rest of each class.
 
     The red run takes only the new and changed tests of a file that already existed while this stays the same, so
     the tests it already had may pass; when it changes, they may behave differently, and the whole file runs.
+    Without `imports`, the module's import statements are left out too: the test-writer's snapshot keeps that hash,
+    so the commit gate sees a helper or fixture change after a red run that left old tests out, but not the import
+    that a skip marker needs, such as P0-12's `import sys`.
     """
     try:
         tree = ast.parse(source)
@@ -1094,6 +1268,8 @@ def scaffold_hash(source: str) -> str:
         kept: list[ast.stmt] = []
         for node in _without_docstring(body):
             if isinstance(node, FunctionNode) and node.name.startswith("test"):
+                continue
+            if not imports and isinstance(node, ast.Import | ast.ImportFrom):
                 continue
             if isinstance(node, FunctionNode):
                 node.body = _without_docstring(node.body) or [ast.Pass()]
@@ -1129,6 +1305,7 @@ def snapshot_tests(tid: str, paths: Iterable[str]) -> dict[str, Any]:
             source = full.read_text(encoding="utf-8")
             files[path] = {
                 "hash": ast_hash(source),
+                "scaffold": scaffold_hash(source, imports=False),
                 "functions": test_signature(source),
             }
     snap = {

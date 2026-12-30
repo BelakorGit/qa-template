@@ -6,7 +6,7 @@
 # pytest takes its settings from the configuration file nearest the tests, so a pytest.ini, tox.ini
 # or setup.cfg anywhere defines green for the tests under it (ADR 0024).
 guardrails = [".claude/**", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "docs/blueprint/**",
-              ".github/**", "**/ruff.toml", "pyrightconfig.json", ".pre-commit-config.yaml", "prek.toml",
+              ".github/**", "**/ruff.toml", "**/.ruff.toml", "pyrightconfig.json", ".pre-commit-config.yaml", "prek.toml",
               "**/pytest.ini", "**/.pytest.ini", "**/tox.ini", "**/setup.cfg",
               ".gitleaks.toml", ".gitleaksignore", "tools/gitleaks.py",
               # These run on a person's own machine: the script outside the sandbox, and a devcontainer's
@@ -80,10 +80,14 @@ why = "A skip or xfail names its ticket in the reason, such as BUG-123 (section 
 [bash]
 # Shell commands may not change these; edits go through Edit or Write, where edit_guard sees them.
 # An entry ending in / is a folder; any other entry is a file of that name anywhere in the repository.
+# Every guardrail of [paths] is here. The sandbox's denyWrite in settings.json names the ones that exist: for a missing
+# path the sandbox puts an empty stand-in there while a command runs, and ruff or pyright would take an empty
+# .ruff.toml or pyrightconfig.json for their whole configuration.
 protected = [".claude/", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "docs/blueprint/",
-             ".github/", "docs/progress/tasks/", "pyproject.toml", ".git/", "pytest.ini", ".pytest.ini",
-             "tox.ini", "setup.cfg", ".pre-commit-config.yaml", "prek.toml", ".gitleaks.toml",
-             ".gitleaksignore", "tools/gitleaks.py", "docker/check.sh", ".devcontainer/", ".devcontainer.json"]
+             ".github/", "docs/progress/tasks/", "pyproject.toml", ".git/", "ruff.toml", ".ruff.toml",
+             "pyrightconfig.json", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg", ".pre-commit-config.yaml",
+             "prek.toml", ".gitleaks.toml", ".gitleaksignore", "tools/gitleaks.py", "docker/check.sh",
+             ".devcontainer/", ".devcontainer.json"]
 write_commands = ['\bsed\b.*\s-i', '\bperl\b.*\s-\w*i', '\b(cp|mv|rm|rmdir|truncate|ln|chmod|chown|touch|install|dd|tee|unlink)\b',
                   '\bpython3?\b.*\s-c\b', '\bgit\s+(checkout|restore|rm|mv)\b']
 # Code run by an interpreter from the command line, a heredoc or stdin; it may not touch the
@@ -101,7 +105,7 @@ secret_files_allow = ['(^|/)\.env\.(example|sample|template)$']
 # The same files named inside interpreter code
 secret_text = '(?<![\w.-])\.env(\.(?!example\b|sample\b|template\b)[\w-]+)*(?![\w.-])|(?<![\w./-])secrets/'
 # What the read-only subagents may run
-readonly_allow = ['^git\s+(diff|log|show|status|blame|ls-files|rev-parse|grep)\b',
+readonly_allow = ['^git\s+(diff|log|show|status|blame|ls-files|ls-tree|rev-parse|rev-list|merge-base|cat-file|grep)\b',
                   '^(ls|cat|head|tail|wc|grep|rg|find|tree|stat|file|sort|uniq|cut|diff|echo)\b',
                   '^cd\s', '^python3\s+\.claude/hooks/checks\.py\s+(reviewers|next)\b',
                   '^uv\s+run\s+pytest\b.*--collect-only']
@@ -110,12 +114,17 @@ readonly_allow = ['^git\s+(diff|log|show|status|blame|ls-files|rev-parse|grep)\b
 verifier_allow = ['^just\s+(verify(\s+(red|green))?|check(-fast|-kit|-product)?|hooks-test)(\s+2>&1)?\s*$',
                   '^gh\s+run\s+(view|list)\b',
                   '^git\s+(status|diff|log)\b', '^(cat|head|tail|grep|ls)\b']
-readonly_forbid = '''(\s-delete\b|\s-exec(dir)?\b|\s-fprint|(?<![<>&\d])>{1,2}|\btee\b|\bsed\b.*\s-i)'''
+# What writes a file or runs another program from an allowed command: find's -delete, -exec, -ok and -fprint/-fls,
+# a redirection, tee, sed -i, --output (git diff, log and show, sort), sort -o, uniq with an output file, tree -o,
+# file -C, ripgrep's --pre, git grep's pager and sort's --compress-program
+readonly_forbid = '''(\s-delete\b|\s-exec(dir)?\b|\s-ok(dir)?\b|\s-fprint|\s-fls\b|(?<![<>&\d])>{1,2}|\btee\b|\bsed\b.*\s-i|\s--output\b|^sort\b[^|;&]*\s-[a-zA-Z]*o|^uniq\b(\s+-\S+)*(\s+[^-\s|;&]\S*){2}|^tree\b[^|;&]*\s-[a-zA-Z]*o\b|^file\b[^|;&]*\s-[a-zA-Z]*C|\s--pre\b|\bgit\s+grep\b.*\s(-O|--open-files-in-pager)|--compress-program)'''
 # git subcommands that make or rewrite commits without the pre-commit hook or the commit gate. bash_guard refuses
 # them however they're spelled, also through an alias; each task is one new commit through the gate.
 git_refused = ["am", "cherry-pick", "commit-tree", "fast-import", "filter-branch", "rebase", "revert"]
 
-# Refused for everyone, in every permission mode: a hook's deny always holds.
+# Refused for everyone, in every permission mode: a hook's deny always holds. bash_guard.py (git_problem) also reads
+# the git ones from the words git would get, so options before the subcommand, as in `git -C . push --force`, don't
+# hide them.
 [[bash.deny]]
 regex = '(^|[\s;&|(])git\s+apply\b'
 why = "Make changes with Edit or Write, so each one is checked: git apply writes files past the guards."
