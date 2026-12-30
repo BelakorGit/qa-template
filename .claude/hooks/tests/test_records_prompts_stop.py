@@ -183,3 +183,23 @@ def test_the_shipped_kit_passes_its_own_lint() -> None:
         cwd=REPO,
     )
     assert res.returncode == 0, res.stdout
+
+
+def test_an_approval_is_the_whole_message(repo: Repo) -> None:
+    """The phase 0 gate: `approve P1-01, but not P1-02` approved both. Now an approval is `approve <id>` or
+    `approve phase <n>` alone, and a message that starts with approve and names a task in other words is refused."""
+    repo.prompt("/implement-task P1-01")
+    repo.plan()
+    approval = repo.root / ".claude/state/approvals/P1-01.json"
+    for prompt in (
+        "approve P1-01, but not P1-02",
+        "approve P1-01 and P1-02",
+        "approve P1-01\nand go on",
+        "approve phase 1 now",
+    ):
+        assert repo.prompt(prompt).get("decision") == "block", prompt
+        assert not approval.exists(), prompt
+    assert repo.prompt("approve the idea, but write the plan again").get("decision") is None
+    assert not approval.exists()
+    assert repo.prompt("Approve P1-01.").get("decision") is None
+    assert approval.exists()

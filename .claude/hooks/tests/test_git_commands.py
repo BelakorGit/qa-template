@@ -66,6 +66,23 @@ REFUSED = {
     "append-to-pyproject-after-a-descriptor": "echo '[tool.pytest]' 1>> pyproject.toml",
     "both-outputs-to-a-file": "echo x >&pyproject.toml",
     "a-redirection-in-a-substitution": 'echo "$(echo x > docs/progress/tasks/P1-01.md)"',
+    # The phase 0 gate: a commit of chosen paths or chosen hunks holds other content than the diff that was verified
+    "a-path-after-the-message": "git commit -m 'x [P1-01]' pkg/calc.py",
+    "paths-after-a-double-dash": "git commit -m 'x [P1-01]' -- pkg/calc.py",
+    "only": "git commit -o -m 'x [P1-01]' pkg/calc.py",
+    "only-spelled-out": "git commit --only -m 'x [P1-01]'",
+    "include": "git commit -i -m 'x [P1-01]' pkg/calc.py",
+    "patch": "git commit -p -m 'x [P1-01]'",
+    "patch-in-a-group": "git commit -apm 'x [P1-01]'",
+    "interactive": "git commit --interactive -m 'x [P1-01]'",
+    "a-pathspec-file": "git commit --pathspec-from-file=/tmp/paths -m 'x [P1-01]'",
+    # ... and a subject the gate never read
+    "fixup": "git commit --fixup=HEAD -m 'x [P1-01]'",
+    "squash-shortened": "git commit --squ HEAD -m 'x [P1-01]'",
+    # A substitution runs before the commit, after the gate looked
+    "a-substitution-in-the-message": 'git commit -m "x $(git add -A) [P1-01]"',
+    "backquotes-in-the-message": 'git commit -m "x `git add -A` [P1-01]"',
+    "an-open-heredoc-in-the-message": 'git commit -m "$(cat <<EOF\nx $(git add -A) [P1-01]\nEOF\n)"',
 }
 
 ALLOWED = {
@@ -89,6 +106,11 @@ ALLOWED = {
     "errors-copied-to-output": "uv run pytest tests -q 2>&1 | tail -5",
     "errors-to-a-scratch-file": "uv run pytest tests -q 2> /tmp/errors.txt",
     "a-greater-than-sign-in-quotes": "echo 'a > docs/progress/tasks/P1-01.md'",
+    "an-author-and-its-value": "git commit --author 'A B <a@example.com>' -m 'x [P1-01]'",
+    "a-trailer": "git commit -m 'x [P1-01]' --trailer 'Reviewed-by: A <a@example.com>'",
+    "signed-off": "git commit -s -m 'x [P1-01]'",
+    "a-dollar-in-single-quotes": "git commit -m 'costs $(5) [P1-01]'",
+    "a-quoted-heredoc-in-the-message": "git commit -m \"$(cat <<'EOF'\nx [P1-01]\n\nbody\nEOF\n)\"",
 }
 
 
@@ -139,3 +161,13 @@ def test_the_gate_reads_a_message_in_a_group_of_options(ready: Repo) -> None:
     assert decision(ready.gate(f"git commit -am {MESSAGE}")) is None
     assert decision(ready.gate(f"git commit -uno -m {MESSAGE}")) is None
     assert decision(ready.gate(f"git commit -anm {MESSAGE}")) == "deny"
+
+
+def test_the_gate_refuses_a_commit_of_chosen_paths(ready: Repo) -> None:
+    """The phase 0 gate: `git commit -m ... <path>` commits that file as it is in the working tree, not the staged diff
+    that `just verify` and the reviews saw. The gate reads git's arguments for itself too."""
+    for command in (f"git commit -m {MESSAGE} pkg/calc.py", f"git commit -o -m {MESSAGE}", f"git commit -pm {MESSAGE}"):
+        out = ready.gate(command)
+        assert decision(out) == "deny", command
+        assert "Commit what is staged" in out["hookSpecificOutput"]["permissionDecisionReason"], command
+    assert decision(ready.gate(f"git commit -m {MESSAGE}")) is None

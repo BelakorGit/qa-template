@@ -14,6 +14,9 @@ leave out an existing test that only the main session changed.
 PreToolUse(Agent): refuse to start one of the recorded subagents while nothing may be filed under the
 active task (_lib.task_problem): the branch names another task, or the active one is done. Nothing is
 filed then either, whichever way a record arrives.
+SubagentStart, and PreToolUse(Agent) before it: note the diff a reviewer or the verifier starts on. Its record is
+filed only if the diff is still the same when it hands back, since the phase 0 gate found that a review was filed
+under the diff at hand-back, so code changed while a reviewer ran got that reviewer's pass.
 """
 
 from __future__ import annotations
@@ -123,10 +126,36 @@ def main_session_only(tid: str, path: str) -> bool:
     return editors(tid).get(path) == ["main"] and file_at("HEAD", path) is not None
 
 
-def store(agent: str, data: dict[str, Any]) -> str | None:
+def start_marker(event: dict[str, Any]) -> Path:
+    """Where the diff a subagent started on is kept, by its id. The id is read without an `agent-` in front, as the
+    hooks' documentation shows it both ways."""
+    agent_id = str(event.get("agent_id") or "unknown").removeprefix("agent-")
+    return state_path("starts", f"{agent_id}.json")
+
+
+def spawn_marker(agent: str) -> Path:
+    return state_path("spawns", f"{agent}.json")
+
+
+def started_on(agent: str, event: dict[str, Any]) -> str | None:
+    """The diff a read-only subagent started on: noted at SubagentStart for its id, or else when it was spawned."""
+    noted = read_json(start_marker(event)) or read_json(spawn_marker(agent)) or {}
+    return noted.get("diff")
+
+
+def store(agent: str, data: dict[str, Any], event: dict[str, Any] | None = None) -> str | None:
     """File the record, and the test-writer's snapshot; or say why nothing was filed."""
     if problem := task_problem():
         return f"The {agent} record was not filed. {problem}"
+    if agent in policy()["agents"]["readonly"]:
+        start, diff = started_on(agent, event or {}), change_hash()
+        if start is None:
+            return f"The {agent} record was not filed: nothing noted the diff it started on. Start it again."
+        if start != diff:
+            return (
+                f"The {agent} record was not filed: the diff changed while it ran ({start} when it started, {diff} "
+                "now), so it may not have seen the code as it is. Start it again on the current diff."
+            )
     save_record(agent, data)
     tid = active_task()
     if agent == policy()["agents"]["test_writer"] and tid:
@@ -139,6 +168,14 @@ def on_spawn(event: dict[str, Any]) -> None:
     agent = (event.get("tool_input") or {}).get("subagent_type") or ""
     if agent in policy()["agents"]["recorded"] and (problem := task_problem()):
         decide("deny", f"Don't start the {agent}: {problem}")
+    if agent in policy()["agents"]["readonly"]:
+        write_json(spawn_marker(agent), {"diff": change_hash(), "at": now()})
+
+
+def on_start(event: dict[str, Any]) -> None:
+    """SubagentStart: note the diff a reviewer or the verifier starts on. A resumed one keeps the first."""
+    if (event.get("agent_type") or "") in policy()["agents"]["readonly"] and not start_marker(event).exists():
+        write_json(start_marker(event), {"agent": event.get("agent_type"), "diff": change_hash(), "at": now()})
 
 
 def on_edit(event: dict[str, Any]) -> None:
@@ -168,7 +205,7 @@ def on_handback(event: dict[str, Any]) -> None:
             "Hand back only the JSON record that .claude/schemas/record.schema.json describes. Problems: "
             + "; ".join(errors[:5]),
         )
-    unfiled = store(agent, data)
+    unfiled = store(agent, data, event)
     handback_marker(event).write_text(now())
     if unfiled:
         emit({"systemMessage": unfiled})
@@ -182,6 +219,7 @@ def on_subagent_stop(event: dict[str, Any]) -> None:
     marker = handback_marker(event)
     if extract_json(text) is None and marker.exists():
         marker.unlink()
+        start_marker(event).unlink(missing_ok=True)
         return  # the record came through SubagentHandback and was stored there
     data, errors = check(agent, text)
     if errors:
@@ -192,8 +230,26 @@ def on_subagent_stop(event: dict[str, Any]) -> None:
             "Return only the JSON record that .claude/schemas/record.schema.json describes. Problems: "
             + "; ".join(errors[:5])
         )
-    if unfiled := store(agent, data):
+    unfiled = store(agent, data, event)
+    start_marker(event).unlink(missing_ok=True)
+    if unfiled:
         emit({"systemMessage": unfiled})
+
+
+def seen_by_red(snap: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
+    """What the red run saw, so the commit gate can tell an extra assertion from a new test later: the tests it ran,
+    the hashes of the tests it left out, and the helpers and fixtures of each file it left tests out of. A file it ran
+    whole has no test left out. A red result from before targets were kept ran every test it holds."""
+    targets = set(result.get("targets") or snap["files"])
+    tests: dict[str, dict[str, Any]] = {}
+    unrun: dict[str, dict[str, str]] = {}
+    for path, info in snap["files"].items():
+        functions = info["functions"]
+        ran = set(functions) if path in targets else {n for n in functions if f"{path}::{n}" in targets}
+        tests[path] = {n: f for n, f in functions.items() if n in ran or n.startswith("<")}
+        unrun[path] = {n: f.get("hash", "") for n, f in functions.items() if n not in ran and not n.startswith("<")}
+    scaffolds = {path: info["scaffold"] for path, info in snap["files"].items() if unrun[path] and "scaffold" in info}
+    return {"tests": tests, "unrun": unrun, "scaffolds": scaffolds}
 
 
 def on_verify(event: dict[str, Any]) -> None:
@@ -215,9 +271,7 @@ def on_verify(event: dict[str, Any]) -> None:
         tid = result.get("task")
         snap = snapshot(tid) if tid else None
         if snap and result.get("snapshot") == snap.get("id"):
-            # The tests red saw, so the commit gate can tell an extra assertion from a new test later.
-            tests = {path: info["functions"] for path, info in snap["files"].items()}
-            write_json(state_path("red", f"{tid}.json"), {**result, "tests": tests, "at": now()})
+            write_json(state_path("red", f"{tid}.json"), {**result, **seen_by_red(snap, result), "at": now()})
     else:
         save_record("verify-run", result, diff)
 
@@ -231,6 +285,8 @@ if __name__ == "__main__":
             on_verify(incoming)
         case "PreToolUse" if incoming.get("tool_name") == SPAWN_TOOL:
             on_spawn(incoming)
+        case "SubagentStart":
+            on_start(incoming)
         case "PreToolUse":
             on_handback(incoming)
         case _:

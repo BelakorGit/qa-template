@@ -165,3 +165,40 @@ def test_other_subagents_start_freely(repo: Repo) -> None:
     mark_done(repo, commit=True)
     assert spawn(repo, "Explore") == {}
     assert spawn(repo, "general-purpose") == {}
+
+
+def _gate_reason(out: dict[str, Any]) -> str:
+    return out.get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
+
+
+def test_the_gate_takes_the_task_from_the_active_task_not_the_message_alone(ready: Repo) -> None:
+    """The phase 0 gate: the gate read the task from the message and compared it with nothing, so a commit could name
+    a task whose plan, tests and records were not the change's."""
+    ready.write("docs/progress/tasks/P1-02.md", ready.read(TASK).replace("id: P1-01", "id: P1-02"))
+    ready.write("docs/progress/LOG.md", "# Log\n- P1-01 add numbers\n- P1-02 more\n")
+    git(ready.root, "add", "-A")
+
+    out = ready.gate("git commit -m 'feat(calc): add numbers [P1-02]'")
+
+    assert decision(out) == "deny"
+    assert "The message names P1-02, but the active task is P1-01" in _gate_reason(out)
+
+
+def test_the_gate_refuses_a_branch_for_another_task(ready: Repo) -> None:
+    git(ready.root, "switch", "-q", "-c", "task/P1-02")
+
+    out = ready.gate("git commit -m 'feat(calc): add numbers [P1-01]'")
+
+    assert decision(out) == "deny"
+    assert "the branch task/P1-02 is for P1-02" in _gate_reason(out)
+
+
+def test_the_gate_refuses_records_filed_under_another_task(ready: Repo) -> None:
+    """A record carries the task it was filed under; one for the same diff under another task proves nothing here."""
+    for path in (ready.root / ".claude/state/records").glob("*/code-reviewer.json"):
+        path.write_text(json.dumps({**json.loads(path.read_text()), "task": "P1-02"}))
+
+    out = ready.gate("git commit -m 'feat(calc): add numbers [P1-01]'")
+
+    assert decision(out) == "deny"
+    assert "The code-reviewer record for this diff was filed under P1-02, not P1-01" in _gate_reason(out)

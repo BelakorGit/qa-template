@@ -112,6 +112,26 @@ AROUND_THE_HOOKS = {
         "git config --global --unset-all prek.managedHook",
         ["git config --global --get core.editor"],
     ),
+    # The phase 0 gate: the section as a whole, eval and interpreter code; and reading a hook's settings is fine
+    "prek-section-removed": (
+        "git config --remove-section prek",
+        [
+            "git config --get hook.prek-managed-pre-commit.command",
+            "git config get hook.prek-managed-pre-commit.enabled",
+            "git config --get-regexp '^hook\\.'",
+            "git config hook.prek-managed-pre-commit.command",
+            "git config --global --get-all prek.managedHook",
+        ],
+    ),
+    "hook-section-renamed-shortened": (
+        "git config --rename hook.prek-managed-pre-commit hook.off",
+        ["git config --list --show-origin"],
+    ),
+    "hook-set-through-eval": ("eval 'git config hook.x.enabled false'", ["eval 'git config --get hook.x.enabled'"]),
+    "hook-set-in-python": (
+        "python3 -c \"import subprocess; subprocess.run(['git', 'config', 'hook.x.enabled', 'false'])\"",
+        ["python3 -c \"import subprocess; subprocess.run(['git', 'config', 'user.name'])\""],
+    ),
     "config-env": (
         "git --config-env=user.name=WHO commit -m 'x [P1-01]'",
         ["git --no-pager log -n 5"],

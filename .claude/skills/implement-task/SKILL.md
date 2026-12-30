@@ -26,14 +26,17 @@ Work through these steps in order. Don't skip one, and change only the task's `f
 2. **Plan.** Replace the placeholder under `## Plan` with: the files you'll create or change, the
    approach in a few lines, each library API you'll rely on with its installed version (check the
    installed package or its official docs, never memory), and how each acceptance check will be
-   proven. A test that is to gain a skip or xfail needs the person: name it in the plan as
-   `<path>::<test>`, or `<path>::<module>` for one outside any test, and give its reason a task id.
+   proven. A test that is to gain a skip or xfail needs the person: give its reason a ticket, such
+   as the task id, and name it in one sentence of the plan that says skip and gives the same ticket:
+   `<path>::<test>`, or `<path>::<module>` for one outside any test. A new test that skips in the red
+   run needs that too.
    Set `status: planned`. Spawn the **pattern-reviewer** on the plan and fix its blockers
    and majors. Then stop and ask the person to read the plan and type `approve $0`.
 3. **Approval.** The prompt hook records it. Set `status: approved`. Changing the plan or `files`
    afterwards voids the approval, so ask again if you must.
 4. **Tests first.** Spawn the **test-writer** with the task id. Then spawn the **verifier** to run
-   `just verify red`: every new or changed test must fail before the code exists. Of a file that
+   `just verify red`: every new or changed test must fail before the code exists, and none may skip
+   unless the plan accepts the skip. Of a file that
    already existed, the red run takes only those, unless its helpers or fixtures changed too: then
    it takes the whole file. A test that already passes, or is broken rather than red, goes back to
    the test-writer with the verifier's output.
@@ -42,9 +45,10 @@ Work through these steps in order. Don't skip one, and change only the task's `f
    your plan allows in an existing test file, made with Edit or Write, stays yours: the
    test-writer's snapshot leaves that file out, and the commit gate still compares it with HEAD.
 6. **Verify.** Spawn the **verifier** to run `just verify`: static checks, then the task's tests
-   three times in random order. Fix what fails.
+   three times. Fix what fails.
 7. **Review.** Run /review. Fix every blocker and major, log minors under `## Log`, then run
-   `just verify` and /review again, because records belong to the exact diff. If two review rounds
+   `just verify` and /review again, because records belong to the exact diff. Change nothing while
+   a reviewer or the verifier runs: its record is filed only for the diff it started on. If two review rounds
    still leave a blocker or major, set `status: blocked`, write what you tried under `## Log`, stop.
    A test a reviewer sends back goes to the test-writer. Extra assertions in a test the red run saw
    still count; a new or rewritten test needs a red run of its own, so ask the person how first.

@@ -2,8 +2,10 @@
 
 P0-12 needed skips that never fire on Linux: three tests that need bash, on Windows, and one for a project without
 .github/. The person had approved each in the plan, but the gate couldn't tell, so the person had to commit around
-it. Now the gate takes a gained skip when the approved plan names the test as `<path>::<test>`, or as
-`<path>::<module>` for a skip outside any test, and still refuses one the plan doesn't name.
+it. Now the gate takes a gained skip when one sentence of the approved plan names the test as `<path>::<test>`, or as
+`<path>::<module>` for a skip outside any test, and still refuses one the plan doesn't name. The phase 0 gate found
+that any mention passed, also one naming the test as proof, and that no ticket was needed: now that sentence says
+skip and gives the ticket that the skip's reason names too.
 """
 
 from __future__ import annotations
@@ -59,7 +61,7 @@ def test_a_skip_added_after_the_red_run(repo: Repo, named: bool) -> None:
     else:
         assert decision(out) == "deny"
         assert "tests/test_calc.py::test_add gained a skip or xfail after the red run" in reason(out)
-        assert "named in the task's Plan as `<path>::<test>`" in reason(out)
+        assert "one sentence of the task's Plan names it, says skip and gives the same ticket" in reason(out)
 
 
 @pytest.mark.parametrize(
@@ -110,3 +112,31 @@ def test_an_unapproved_plan_accepts_no_skip(repo: Repo) -> None:
     assert decision(out) == "deny"
     assert "approve P1-01" in reason(out)
     assert "test_add gained a skip or xfail after the red run" in reason(out)
+
+
+@pytest.mark.parametrize(
+    ("sentence", "skip_reason"),
+    [
+        (" `tests/test_calc.py::test_add` proves the change on Linux (P1-01).", "needs bash (P1-01)"),
+        (" `tests/test_calc.py::test_add` skips on Windows, which has no bash (P1-01).", "needs bash"),
+        (" `tests/test_calc.py::test_add` skips on Windows, which has no bash (BUG-9).", "needs bash (P1-01)"),
+        (" `tests/test_calc.py::test_add` runs everywhere. Windows skips the shell tests (P1-01).", "bash (P1-01)"),
+    ],
+    ids=["no-skip-word", "no-ticket-in-the-reason", "another-ticket", "skip-and-ticket-in-another-sentence"],
+)
+def test_a_skip_needs_one_sentence_that_says_skip_and_a_ticket_in_both(
+    repo: Repo, sentence: str, skip_reason: str
+) -> None:
+    repo.prompt("/implement-task P1-01")
+    repo.plan(PLAN + sentence)
+    repo.prompt("approve P1-01")
+    repo.write("tests/test_calc.py", TEST)
+    repo.subagent("test-writer", PASS)
+    repo.verify("red")
+    repo.write("tests/test_calc.py", SKIPPED.replace("needs bash (P1-01)", skip_reason) + TEST)
+    repo.subagent("test-writer", PASS)
+
+    out = finish(repo)
+
+    assert decision(out) == "deny"
+    assert "tests/test_calc.py::test_add gained a skip or xfail after the red run" in reason(out)

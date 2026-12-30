@@ -3,10 +3,12 @@
 
   fast              ruff and pyright on changed Python files (just check-fast)
   full              the same on every tracked Python file (part of just check-kit)
-  verify [green]    fast, then the task's tests three times in random order, one pytest run per
-                    pytest configuration (just verify)
-  verify red        the test-writer's new and changed tests must all fail before the code exists; a file
-                    that is new, or whose helpers or fixtures changed, runs whole
+  verify [green]    fast, then the task's tests three times, one pytest run per pytest configuration
+                    (just verify): in random order and in parallel once pytest-randomly and pytest-xdist
+                    are installed, and it says when they aren't
+  verify red        the test-writer's new and changed tests must all fail before the code exists, and none
+                    may skip unless the plan accepts the skip; a file that is new, or whose helpers or
+                    fixtures changed, runs whole
   config            lint the builder kit: settings, agents, skills, rules, policy and task files
   reviewers         the reviewers the current diff needs, one per line
   next [phase]      tasks whose dependencies are done
@@ -17,6 +19,7 @@ verify prints a final `VERIFY-RESULT {json}` line; record.py stores it after a s
 
 from __future__ import annotations
 
+import ast
 import json
 import os
 import random
@@ -33,6 +36,7 @@ from typing import Any
 
 from _lib import (
     KIT,
+    NAME_THE_SKIP,
     ROOT,
     STATE,
     TASK_ID,
@@ -53,6 +57,7 @@ from _lib import (
     read_json,
     required_reviewers,
     scaffold_hash,
+    skips_the_plan_names,
     snapshot,
     task_problem,
     test_signature,
@@ -169,6 +174,13 @@ def config_groups(tests: list[str]) -> list[tuple[str, list[str]]]:
     return sorted(groups.items())
 
 
+def rootdir(folder: str) -> str:
+    """pytest names each test from its rootdir. Without a configuration file it takes the folder its paths share,
+    so the names would depend on which tests run; this pins it to the configuration's folder, which the names of
+    both runs are prefixed with."""
+    return f"--rootdir={ROOT / folder if folder else ROOT}"
+
+
 def red_targets(files: list[str]) -> list[str]:
     """What the red run must see fail: of a file that already existed, only its new and changed tests.
 
@@ -193,11 +205,34 @@ def red_targets(files: list[str]) -> list[str]:
     return targets
 
 
+def node_of(name: str) -> tuple[str, str] | None:
+    """The test file and test a JUnit name stands for, such as ("tests/test_calc.py", "TestA::test_b") for
+    `tests.test_calc.TestA::test_b[1]`: the longest dotted part that names a file, then its classes and the test."""
+    module, _, test = name.partition("::")
+    parts = module.split(".")
+    for k in range(len(parts), 0, -1):
+        path = "/".join(parts[:k]) + ".py"
+        if (ROOT / path).is_file():
+            return path, "::".join([*parts[k:], re.sub(r"\[.*\]$", "", test)])
+    return None
+
+
+def skip_accepted(tid: str | None, name: str) -> bool:
+    """Whether the approved plan accepts the skip of this test, as the commit gate reads it (_lib.skips_the_plan_names):
+    with the ticket its reason names, as the test-writer's snapshot of the file saw it."""
+    snap = snapshot(tid) if tid else None
+    node = node_of(name)
+    if not snap or not node or node[0] not in snap["files"]:
+        return False
+    info = snap["files"][node[0]]["functions"].get(node[1])
+    return info is not None and skips_the_plan_names(tid)(*node, info)
+
+
 def unproven(tid: str | None, seen: dict[str, set[str]]) -> list[str]:
     """Tests whose red run doesn't prove them, read from the outcomes rather than the code, so a skip from a
     marker, a helper, a fixture or a conftest.py hook counts alike: one skipped in the red run that passes now,
-    and one that failed there and is skipped now. One skipped in both, such as a test that needs a tool this
-    machine lacks, ran in neither and is left alone. A red run from before the kit kept its skips has none."""
+    one that failed there and is skipped now, and, since the phase 0 gate, one skipped in both, which neither run
+    saw fail, unless the plan accepts that skip. A red run from before the kit kept its skips has none."""
     red = (read_json(STATE / "red" / f"{tid}.json") or {}) if tid else {}
     if "skipped" not in red:
         return []
@@ -209,7 +244,20 @@ def unproven(tid: str | None, seen: dict[str, set[str]]) -> list[str]:
             problems.append(f"{name} was skipped in the red run and passes now, so it was never seen failing")
         elif name in failed and "skipped" in seen[name]:
             problems.append(f"{name} failed in the red run and is skipped now, so it no longer checks the change")
+        elif name in skipped and seen[name] == {"skipped"} and not skip_accepted(tid, name):
+            problems.append(f"{name} was skipped in the red run and is skipped now, so no run saw it fail")
     return problems
+
+
+def unparsed(paths: list[str]) -> list[str]:
+    """The files Python can't parse: their tests error out at collection, which is no proof that they are red."""
+    found = []
+    for path in paths:
+        try:
+            ast.parse((ROOT / path).read_text(encoding="utf-8"))
+        except (OSError, SyntaxError, ValueError) as exc:
+            found.append(f"{path} ({exc.__class__.__name__}: {exc})")
+    return found
 
 
 def verify(mode: str) -> int:
@@ -232,12 +280,15 @@ def verify(mode: str) -> int:
         if not targets:
             print("The test-writer's files hold no new or changed test, so the red run has nothing to see fail.")
             return emit_result({**result, "status": "fail"})
+        if broken_files := unparsed(sorted({t.partition("::")[0] for t in targets})):
+            print("These test files don't parse, so their tests can't be shown failing: " + "; ".join(broken_files))
+            return emit_result({**result, "status": "fail", "targets": targets})
         found: dict[str, tuple[str, str]] = {}
         silent: list[str] = []
         with tempfile.TemporaryDirectory() as tmp:
             for k, (folder, group) in enumerate(config_groups(targets)):
                 junit = Path(tmp) / f"red-{k}.xml"
-                cmd = [*pytest_cmd(), *group, "-q", "-p", "no:cacheprovider", f"--junitxml={junit}"]
+                cmd = [*pytest_cmd(), *group, "-q", "-p", "no:cacheprovider", f"--junitxml={junit}", rootdir(folder)]
                 res = run(cmd)
                 print(res.stdout[-3000:] or res.stderr[-1000:])
                 result["runs"].append({"cmd": " ".join(cmd), "exit": res.returncode})
@@ -258,17 +309,19 @@ def verify(mode: str) -> int:
             print("These tests already pass, so they prove nothing yet: " + ", ".join(passed))
         if broken:
             print("These tests are broken rather than red: " + ", ".join(broken))
-        if skipped:
+        refused = [n for n in skipped if not skip_accepted(tid, n)]
+        if refused:
             print(
-                "These tests were skipped, so this run didn't see them fail: " + ", ".join(skipped) + ". "
-                "`just verify` refuses any of them that passes once the code exists."
+                "These tests were skipped, so this run didn't see them fail: " + ", ".join(refused) + ". A new or "
+                "changed test must fail before the code exists. " + NAME_THE_SKIP
             )
-        ok = bool(found) and not passed and not broken and not silent
+        ok = bool(found) and not passed and not broken and not silent and not refused
         return emit_result(
             {
                 **result,
                 "status": "pass" if ok else "fail",
                 "snapshot": snap["id"],
+                "targets": targets,
                 "failed": sorted(set(found) - set(passed)),
                 "skipped": skipped,
             }
@@ -280,6 +333,14 @@ def verify(mode: str) -> int:
     tests = task_tests(tid)
     groups = config_groups(tests)
     xdist, randomly = (has_module("xdist"), has_module("pytest_randomly")) if tests else (False, False)
+    if tests and not (xdist and randomly):
+        missing = [name for name, there in (("pytest-randomly", randomly), ("pytest-xdist", xdist)) if not there]
+        print(
+            f"{' and '.join(missing)} {'is' if len(missing) == 1 else 'are'} not installed, so the three rounds run "
+            + ("in the same order" if not randomly else "in random order")
+            + (" on one process." if not xdist else ", in parallel.")
+        )
+    result["order"] = "random" if randomly else "fixed"
     failed = False
     seen: dict[str, set[str]] = {}  # each test's outcomes over the rounds
     with tempfile.TemporaryDirectory() as tmp:
@@ -296,6 +357,7 @@ def verify(mode: str) -> int:
                     *(["-n", "auto"] if xdist else []),
                     *([f"--randomly-seed={seed}"] if randomly else []),
                     f"--junitxml={junit}",
+                    rootdir(folder),
                 ]
                 res = run(cmd)
                 result["runs"].append({"cmd": " ".join(cmd), "exit": res.returncode, "seed": seed})
@@ -337,6 +399,11 @@ def regexes(node: Any, key: str = "") -> list[str]:
         "write_commands",
         "readonly_allow",
         "verifier_allow",
+        "inline_code",
+        "interpreters",
+        "secret_files",
+        "secret_files_allow",
+        "secret_text",
     }
     return [node] if isinstance(node, str) and key in regex_keys else []
 

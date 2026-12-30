@@ -101,9 +101,9 @@ check-kit: hooks-test
 check-fast:
     python3 {{kit}}/checks.py fast
 
-# Static checks, then the task's tests three times in random order; `just verify red` proves new tests fail first
+# Static checks, then the task's tests three times (in random order once pytest-randomly is installed); `just verify red` proves new tests fail first
 verify mode="green":
-    python3 {{kit}}/checks.py verify {{mode}}
+    python3 {{kit}}/checks.py verify {{ quote(mode) }}
 
 # The builder kit's own tests, including the seeded bad changes
 hooks-test:
@@ -111,4 +111,4 @@ hooks-test:
 
 # Split an exported blueprint into docs/blueprint/ (a person runs this after the live doc changes)
 blueprint-sync file:
-    python3 {{kit}}/blueprint_sync.py {{file}}
+    python3 {{kit}}/blueprint_sync.py {{ quote(file) }}
