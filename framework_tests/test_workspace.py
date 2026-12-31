@@ -58,9 +58,24 @@ def _venv_python(venv: Path) -> Path:
     return venv / "Scripts" / "python.exe" if sys.platform == "win32" else venv / "bin" / "python"
 
 
-def _is_installed(venv: Path, module: str) -> bool:
-    code = f"import importlib.util, sys; sys.exit(0 if importlib.util.find_spec({module!r}) else 1)"
-    return subprocess.run([str(_venv_python(venv)), "-c", code], check=False, timeout=60).returncode == 0
+def _is_installed(venv: Path, distribution: str) -> bool:
+    """Whether the environment holds the distribution.
+
+    Importing its package proves nothing: uv installs a workspace member as a link to its folder, so once that folder
+    is gone the import fails, uninstalled or not.
+    """
+    code = f"""\
+import importlib.metadata
+try:
+    importlib.metadata.distribution({distribution!r})
+except importlib.metadata.PackageNotFoundError:
+    print("absent")
+else:
+    print("installed")
+"""
+    result = _run([str(_venv_python(venv)), "-c", code], venv, dict(os.environ))
+    assert result.stdout.strip() in ("absent", "installed"), _output(result)
+    return result.stdout.strip() == "installed"
 
 
 class Workspace:
@@ -118,7 +133,7 @@ def test_adding_and_deleting_an_empty_plugin_keeps_the_workspace_syncing(workspa
     """An empty plugins/ member installs when added and is uninstalled when its folder is deleted."""
     first = workspace.sync()
     assert first.returncode == 0, _output(first)
-    assert not _is_installed(workspace.venv, "qakit_empty_probe")
+    assert not _is_installed(workspace.venv, "qakit-empty-probe")
 
     probe = workspace.root / "plugins" / "empty-probe"
     package = probe / "src" / "qakit_empty_probe"
@@ -128,13 +143,14 @@ def test_adding_and_deleting_an_empty_plugin_keeps_the_workspace_syncing(workspa
 
     added = workspace.sync()
     assert added.returncode == 0, _output(added)
-    assert _is_installed(workspace.venv, "qakit_empty_probe"), "the added plugin was not installed"
+    assert _is_installed(workspace.venv, "qakit-empty-probe"), "the added plugin was not installed"
 
     shutil.rmtree(probe)
+    assert _is_installed(workspace.venv, "qakit-empty-probe"), "only the sync uninstalls the plugin, not the deletion"
 
     removed = workspace.sync()
     assert removed.returncode == 0, _output(removed)
-    assert not _is_installed(workspace.venv, "qakit_empty_probe"), "the deleted plugin is still installed"
+    assert not _is_installed(workspace.venv, "qakit-empty-probe"), "the deleted plugin is still installed"
 
 
 def test_lockfile_is_current_and_release_cooldown_is_kept() -> None:

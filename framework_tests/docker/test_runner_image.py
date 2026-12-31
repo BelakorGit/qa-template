@@ -406,19 +406,65 @@ def test_ci_plants_credential_files_before_the_check() -> None:
 
 
 def test_the_check_script_never_touches_credential_files() -> None:
-    """check.sh also runs on people's machines, where .env files and secrets/ are real, so it names none of them."""
-    script = _code(_text(CHECK_SCRIPT))
+    """check.sh also runs on people's machines, where .env files and secrets/ are real, so it names none of them.
 
-    assert re.findall(r"(?<![\w.])\.env\b|\bsecrets\b", script) == []
+    Neither does the script it mounts into the image.
+    """
+    for name in (CHECK_SCRIPT, "docker/in-image-checks.sh"):
+        script = _code(_text(name))
+
+        assert re.findall(r"(?<![\w.])\.env\b|\bsecrets\b", script) == [], name
 
 
 def test_no_echo_in_the_check_script_hides_a_failing_command() -> None:
-    """echo's exit status wins over that of a command inside it, so `set -e` never sees that command fail."""
-    script = _code(_text(CHECK_SCRIPT)).replace("\\\n", " ")
+    """echo's exit status wins over that of a command inside it, so `set -e` never sees that command fail.
 
-    lines = [re.sub(r"\s#[^\"']*$", "", line).strip() for line in script.splitlines()]
+    Both check.sh and the script that runs inside the image are read.
+    """
+    for name in (CHECK_SCRIPT, "docker/in-image-checks.sh"):
+        script = _code(_text(name)).replace("\\\n", " ")
 
-    assert [line for line in lines if re.search(r"(?<![\w-])echo(?![\w-]).*\$\(", line)] == []
+        lines = [re.sub(r"\s#[^\"']*$", "", line).strip() for line in script.splitlines()]
+
+        assert [line for line in lines if re.search(r"(?<![\w-])echo(?![\w-]).*\$\(", line)] == [], name
+
+
+def test_the_check_scripts_hold_no_heredoc() -> None:
+    """macOS's bash 3.2 ends `$(...)` at an unpaired `)` in a heredoc, such as that of a `case` pattern.
+
+    It then can't parse the script. Neither check script holds a heredoc at all; `<<<` is fine.
+    """
+    for name in (CHECK_SCRIPT, "docker/in-image-checks.sh"):
+        script = _code(_text(name))
+
+        assert re.findall(r"(?<!<)<<(?!<)-?[ \t]*\\?[\"']?[A-Za-z_]\w*", script) == [], name
+
+
+def test_ci_parses_both_check_scripts_with_macos_bash_before_it_runs_them() -> None:
+    """CI asks bash 3.2, the version macOS ships, whether it can read each script, before check.sh runs.
+
+    Each script gets a command of its own, as `bash -n a b` reads only a. The image is pinned by digest and sees the
+    scripts read-only.
+    """
+    workflow = _workflow()
+    steps = workflow.split("steps:", 1)[-1].replace("\\\n", " ")
+    check = re.search(r"\bbash docker/check\.sh\b", steps)
+    assert check, "the workflow doesn't run bash docker/check.sh"
+    commands = re.split(r"\n|&&|;", steps[: check.start()])
+    pinned = r"bash:3\.2@sha256:[0-9a-f]{64}"
+    read_only = r":/d:ro\b|(?=.*\b(target|dst|destination)=/d\b)(?=.*\breadonly\b)"
+
+    for script in ("/d/check.sh", "/d/in-image-checks.sh"):
+        parses = [c for c in commands if re.search(rf"\bbash -n [\"']?{re.escape(script)}(?![\w./-])", c)]
+
+        assert parses, f"no command runs `bash -n {script}` before check.sh"
+        for command in parses:
+            assert re.search(r"\bdocker\s+run\b", command), command
+            assert re.search(rf"(?<![\w.-]){pinned}(?![0-9a-f])", command), f"not in bash 3.2 by digest: {command}"
+            assert re.search(read_only, command), f"/d isn't mounted read-only: {command}"
+            assert "||" not in command, f"a failure would be swallowed: {command}"
+    references = re.findall(r"(?<![\w.-])bash:\d[\w.-]*(?:@sha256:\w*)?", workflow)
+    assert [r for r in references if not re.fullmatch(pinned, r)] == []
 
 
 needs_bash = pytest.mark.skipif(sys.platform == "win32", reason="docker/check.sh needs bash (P0-12)")
@@ -498,10 +544,18 @@ def test_the_check_script_fails_when_the_image_does_not_run(tmp_path: Path) -> N
 
 @needs_bash
 def test_the_check_script_succeeds_after_asking_just_its_version_in_the_image(tmp_path: Path) -> None:
-    """When docker succeeds throughout, the script runs `just --version` in the image and says that it works."""
+    """When docker succeeds throughout, the script runs `just --version` in the image and says that it works.
+
+    The checks run inside the image come from docker/in-image-checks.sh, which the image sees read-only.
+    """
     result, calls = _run_check_script(tmp_path)
 
     output = result.stdout + result.stderr
     assert result.returncode == 0, output
     assert SUCCESS in output
-    assert any("just --version" in arg for call in calls if call[0] == "run" for arg in call), calls
+    mount = f"{tmp_path / 'checkout'}/docker/in-image-checks.sh:/check/in-image-checks.sh:ro"
+    runs = [call for call in calls if call[0] == "run"]
+    checking = [call for call in runs if call[-2:] == ["bash", "/check/in-image-checks.sh"]]
+    assert checking, f"no `docker run` runs `bash /check/in-image-checks.sh`: {calls}"
+    assert any(mount in (arg.removeprefix("--volume=") for arg in call) for call in checking), checking
+    assert "just --version" in _code(_text("docker/in-image-checks.sh"))

@@ -272,3 +272,68 @@ def test_the_error_for_malformed_json_keeps_no_copy_of_the_value(
     assert caught.value.__cause__ is None
     assert caught.value.__context__ is None
     assert FAKE_VALUE not in "".join(traceback.format_exception(caught.value))
+
+
+@pytest.mark.parametrize("value", ["local", "prod"])
+@pytest.mark.parametrize("chosen_by", ["option", "variable", "dotenv", "default"])
+@pytest.mark.parametrize("place", ["base-toml", "env-toml", "secret-store"])
+def test_env_outside_an_option_a_variable_or_dotenv_is_refused(
+    config: ModuleType, monkeypatch: pytest.MonkeyPatch, place: str, chosen_by: str, value: str
+) -> None:
+    """`env` in a TOML file or a secret store stops loading, whatever chose the environment and whatever it says.
+
+    The error says where `env` was found, names only QAKIT__ENV and doesn't quote the value.
+    """
+
+    class StandInStore:
+        def __call__(self) -> dict[str, object]:
+            return {"env": value}
+
+    chosen = "local" if chosen_by == "default" else "staging"
+    env_file = f"config/envs/{chosen}.toml"
+    write("config/base.toml", SHOP)
+    if place == "base-toml":
+        label = "config/base.toml"
+        write(label, f'env = "{value}"\n{SHOP}')
+    elif place == "env-toml":
+        label = env_file
+        write(label, f'env = "{value}"\n')
+    else:
+        label = "secret store StandInStore"
+        store = StandInStore()
+
+        def stores(settings_cls: type) -> tuple[object, ...]:
+            return (store,)
+
+        for module in ("qakit.config.sources", "qakit.config.settings"):
+            monkeypatch.setattr(importlib.import_module(module), "plugin_secret_sources", stores)
+    overrides = {}
+    if chosen_by == "option":
+        overrides = {"env": chosen}
+    elif chosen_by == "variable":
+        monkeypatch.setenv("QAKIT__ENV", chosen)
+    elif chosen_by == "dotenv":
+        write(".env", f"QAKIT__ENV={chosen}\n")
+
+    with pytest.raises(config.ConfigError) as caught:
+        config.load_settings(**overrides)
+
+    message = str(caught.value)
+    assert label in message
+    assert set(re.findall(r"QAKIT__\w+", message)) == {"QAKIT__ENV"}
+    if value == "prod":
+        assert value not in message
+
+
+def test_env_set_in_two_places_names_both(config: ModuleType) -> None:
+    """With `env` in base.toml and in the environment's file, one error names both files, so both get fixed."""
+    write("config/base.toml", f'env = "local"\n{SHOP}')
+    write("config/envs/local.toml", 'env = "local"\n')
+
+    with pytest.raises(config.ConfigError) as caught:
+        config.load_settings()
+
+    message = str(caught.value)
+    assert "config/base.toml" in message
+    assert "config/envs/local.toml" in message
+    assert set(re.findall(r"QAKIT__\w+", message)) == {"QAKIT__ENV"}
