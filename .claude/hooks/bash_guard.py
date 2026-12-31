@@ -501,9 +501,11 @@ def commands_text(command: str) -> str:
 
 
 RECIPE_ALONE = (
-    "Run the recipe as the whole command, such as `just check` or `just verify red 2>&1`, with no pipe and nothing "
-    "after it: the Bash tool reports the exit code of a pipeline's last command, so `just check | tail` reports "
-    "tail's, and a red run reads as green. The phase 0 gate's three runs of `just check` lost their exit codes so."
+    "Run the recipe bare, as the whole command and as policy.toml [bash] verifier_allow writes it, such as "
+    "`just check` or `just verify red`: no `2>&1`, no pipe and nothing before or after it. The Bash tool reports "
+    "both output streams and the exit code itself; a pipe reports its last command's exit code instead, as the "
+    "phase 0 gate's three runs of `just check` did, and record.py files a `just verify` result only from the bare "
+    "recipe, which P0-14's red run with `2>&1` wasn't."
 )
 
 
@@ -539,13 +541,15 @@ def check(event: dict[str, Any]) -> tuple[str, str] | None:
     readonly = agent in policy()["agents"]["readonly"]
     if readonly:
         allowed = rules["verifier_allow"] if agent == "verifier" else rules["readonly_allow"]
+        parts = segments(command)
+        recipe = any(re.match(r"just\b", part) for part in parts)
+        if agent == "verifier" and recipe and (len(parts) > 1 or not any(re.search(rx, parts[0]) for rx in allowed)):
+            return "deny", RECIPE_ALONE
         if seg := readonly_refusal(command, allowed, rules["readonly_forbid"]):
             return "deny", (
                 f"{agent} only reads and runs its checks; `{seg[:80]}` is not on its list "
                 "in policy.toml [bash]. Report what you need instead of doing it."
             )
-        if agent == "verifier" and len(parts := segments(command)) > 1 and any(re.match(r"just\b", p) for p in parts):
-            return "deny", RECIPE_ALONE
     spans = split_shell(command)[1]
     text = commands_text(command)
     for rule in rules["deny"]:

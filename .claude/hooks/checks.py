@@ -12,6 +12,8 @@
   config            lint the builder kit: settings, agents, skills, rules, policy and task files
   reviewers         the reviewers the current diff needs, one per line
   next [phase]      tasks whose dependencies are done
+  records           what the commit gate would find filed: the records for the current diff, and the active
+                    task's red run, read-only
   base              fetch origin; refuse a local main behind origin/main, or a branch without it
 
 verify prints a final `VERIFY-RESULT {json}` line; record.py stores it after a successful run.
@@ -55,6 +57,7 @@ from _lib import (
     policy,
     project_environment,
     read_json,
+    records,
     required_reviewers,
     scaffold_hash,
     skips_the_plan_names,
@@ -535,8 +538,41 @@ def base() -> list[str]:
     return problems
 
 
+def filed() -> list[str]:
+    """What the commit gate would find filed, one line each, without changing anything.
+
+    The state folder lies in .claude/, which no shell command may read through an interpreter, so in P0-14 Claude
+    couldn't look whether its red run had been filed; it had not, and only the commit gate said so.
+    """
+    diff, tid = change_hash(), active_task()
+    lines = [f"diff {diff}, active task {tid or 'none'}"]
+    found = records(diff)
+    for name, record in found.items():
+        verdict = record.get("status") or record.get("verdict") or "?"
+        lines.append(f"  {name}: {verdict}, filed under {record.get('task')} at {record.get('at', '?')}")
+    if not found:
+        lines.append("  no record is filed for this diff")
+    if tid:
+        red, snap = read_json(STATE / "red" / f"{tid}.json") or {}, snapshot(tid)
+        if not red:
+            lines.append(f"red run of {tid}: none filed")
+        else:
+            current = (
+                "the test-writer's current tests"
+                if snap and red.get("snapshot") == snap.get("id")
+                else ("older tests than the test-writer's current ones")
+            )
+            lines.append(
+                f"red run of {tid}: filed at {red.get('at', '?')}, {len(red.get('failed', []))} failed, for {current}"
+            )
+    return lines
+
+
 def main(argv: list[str]) -> int:
     command = argv[1] if len(argv) > 1 else ""
+    if command == "records":
+        print("\n".join(filed()))
+        return 0
     if command == "verify":
         return verify(argv[2] if len(argv) > 2 else "green")
     if command == "reviewers":

@@ -111,7 +111,7 @@ readonly_allow = ['^git\s+(diff|log|show|status|blame|ls-files|ls-tree|rev-parse
                   '^uv\s+run\s+pytest\b.*--collect-only']
 # One recipe per command: just runs every recipe a command names, so `just check fix` would also run `fix`, which
 # rewrites files. verify takes its mode, and nothing else takes an argument.
-verifier_allow = ['^just\s+(verify(\s+(red|green))?|check(-fast|-kit|-product)?|hooks-test)(\s+2>&1)?\s*$',
+verifier_allow = ['^just\s+(verify(\s+(red|green))?|check(-fast|-kit|-product)?|hooks-test)\s*$',
                   '^gh\s+run\s+(view|list)\b',
                   '^git\s+(status|diff|log)\b', '^(cat|head|tail|grep|ls)\b']
 # What writes a file or runs another program from an allowed command: find's -delete, -exec, -ok and -fprint/-fls,
