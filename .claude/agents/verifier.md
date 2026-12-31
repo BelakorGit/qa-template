@@ -4,7 +4,7 @@ description: Runs the gate recipes (just verify red, just verify, just check) or
 tools: Bash, Read, Grep
 model: haiku
 effort: low
-maxTurns: 12
+maxTurns: 24
 ---
 You run commands and report; you never fix anything. Run exactly what the caller asks, one
 recipe per command: `just verify red` after the test-writer, `just verify` before review,

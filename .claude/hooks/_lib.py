@@ -443,15 +443,9 @@ def substitution_spans(text: str) -> list[tuple[int, int]]:
             quote = "" if quote else '"'
             i += 1
         elif text.startswith(("$(", "<(", ">("), i):
-            depth, j = 1, i + 2
-            while j < n and depth:
-                if text[j] == "\\":
-                    j += 2
-                    continue
-                depth += {"(": 1, ")": -1}.get(text[j], 0)
-                j += 1
-            found.append((i + 2, j - 1 if depth == 0 else n))
-            i = j
+            end = substitution_end(text, i + 2)
+            found.append((i + 2, end))
+            i = end + 1
         elif c == "`":
             j = i + 1
             while j < n and text[j] != "`":
@@ -461,6 +455,62 @@ def substitution_spans(text: str) -> list[tuple[int, int]]:
         else:
             i += 1
     return found
+
+
+def substitution_end(text: str, i: int) -> int:
+    """Where the `)` that closes a substitution whose code starts at i lies, or the text's length: a parenthesis in
+    quotes, a comment or a heredoc body doesn't count. The phase 0 gate's second round found that the `1)` of a commit
+    message in `$(cat <<'EOF' ...)` ended the substitution there, so the backquotes after it looked like commands."""
+    depth, pending, n, j = 1, [], len(text), i
+    while j < n:
+        c = text[j]
+        if c == "\\":
+            j += 2
+        elif c == "'":
+            close = text.find("'", j + 1)
+            j = n if close < 0 else close + 1
+        elif c == '"':
+            j = double_quote_end(text, j + 1)
+        elif c == "`":
+            close = text.find("`", j + 1)
+            j = n if close < 0 else close + 1
+        elif c == "#" and (j == i or text[j - 1] in " \t\n;&|()"):
+            close = text.find("\n", j)
+            j = n if close < 0 else close
+        elif (heredoc := HEREDOC.match(text, j)) and not text.startswith("<<<", j):
+            pending.append((heredoc.group(3), heredoc.group(1) == "-"))
+            j = heredoc.end()
+        elif c == "\n" and pending:
+            j = _heredoc_end(text, j + 1, pending)
+            pending = []
+        elif text.startswith("$(", j):
+            j = substitution_end(text, j + 2) + 1
+        else:
+            depth += {"(": 1, ")": -1}.get(c, 0)
+            if depth == 0:
+                return j
+            j += 1
+    return n
+
+
+def double_quote_end(text: str, j: int) -> int:
+    """Just after the `"` that closes a double-quoted string whose text starts at j: an escaped quote, or one in a
+    `$(...)` or backquotes inside it, doesn't close it."""
+    n = len(text)
+    while j < n:
+        c = text[j]
+        if c == "\\":
+            j += 2
+        elif c == '"':
+            return j + 1
+        elif text.startswith("$(", j):
+            j = substitution_end(text, j + 2) + 1
+        elif c == "`":
+            close = text.find("`", j + 1)
+            j = n if close < 0 else close + 1
+        else:
+            j += 1
+    return n
 
 
 def argv(found: list[Word]) -> list[str]:
