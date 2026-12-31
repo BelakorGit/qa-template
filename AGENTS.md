@@ -50,8 +50,10 @@ plugins that delete cleanly.
 - The work plan is docs/progress/PLAN.md: one task per session, one commit per task.
 - Done is decided by scripts, not by the agent: `just verify` passes for the exact diff, the
   reviews in REVIEW.md find no blocker or major, and the commit gate accepts the commit.
-- Agents without Claude Code hooks run the same gate by hand before committing:
-  `just verify`, then `python3 .claude/hooks/commit_gate.py --check "<commit message>"`.
+- Only the Claude Code hooks store what the commit gate reads (the approval, the red run, `just verify`'s result and
+  the reviews), so for an agent without them the gate by hand, `python3 .claude/hooks/commit_gate.py --check
+  "<commit message>"`, passes only a commit without code. With code, run `just verify` and `just check`, then hand
+  the diff to a person, who reviews and commits it.
 - Commit messages: `<type>(<scope>): <summary> [<task id>]`, e.g. `feat(kernel): settings sources [P0-04]`.
 - `just check-fast`: format, lint and types on changed files. `just verify`: static checks and the task's tests.
   `just verify red`: new tests fail before the code exists.

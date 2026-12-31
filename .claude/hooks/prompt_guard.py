@@ -7,8 +7,10 @@ person, expands into the skill, and it names the command's arguments; UserPrompt
 from the prompt, for a Claude Code without UserPromptExpansion. A task that is done can't become active
 again. A message with the command anywhere but at its very start is refused: Claude Code then runs neither
 the skill nor this switch, and P0-09 began that way and filed its first records under P0-08.
-`approve <id> [<id> ...]` or `approve phase <n>` records the person's approval of each written plan, tied to
-the plan's current text and files. Claude can't produce either: no tool call or subagent fires these events.
+`approve <id>` or `approve phase <n>`, as the whole message, records the person's approval of each written plan,
+tied to the plan's current text and files. A message that starts with approve and names a task or a phase in any
+other words is refused, since the phase 0 gate found that `approve P1-01, but not P1-02` approved both. Claude can't
+produce either: no tool call or subagent fires these events.
 """
 
 from __future__ import annotations
@@ -38,11 +40,21 @@ COMMAND = rf"/implement-task\s+({TASK_ID})\b"
 MISPLACED = re.compile(rf"(?m)^\W{{0,8}}{COMMAND}")
 
 
-def resolve(text: str) -> list[str]:
-    phase = re.match(r"\s*phase\s+(\d+(?:\.\d+)?)\b", text, re.IGNORECASE)
-    if phase:
-        return [t["id"] for t in all_tasks() if str(t.get("phase")) == phase[1] and t.get("status") == "planned"]
-    return re.findall(TASK_ID, text)
+# The whole message: one task, or one phase, and at most a full stop after it
+APPROVE = re.compile(rf"\s*approve\s+(?:(?P<task>{TASK_ID})|phase\s+(?P<phase>\d+(?:\.\d+)?))\s*\.?\s*", re.IGNORECASE)
+# A message that starts with approve and names a task or a phase
+APPROVES_SOMETHING = re.compile(rf"\s*approve\b.*?({TASK_ID}|\bphase\s+\d)", re.IGNORECASE | re.DOTALL)
+
+
+def resolve(prompt: str) -> list[str] | None:
+    """The tasks an approval names, or None for a message that is no approval."""
+    granted = APPROVE.fullmatch(prompt)
+    if not granted:
+        return None
+    if granted["phase"]:
+        phase = granted["phase"]
+        return [t["id"] for t in all_tasks() if str(t.get("phase")) == phase and t.get("status") == "planned"]
+    return [granted["task"].upper()]
 
 
 def start_task(tid: str) -> tuple[bool, str]:
@@ -94,8 +106,14 @@ def main() -> None:
             f"character before it: only then does Claude Code run the skill and make {tid} the active task. "
             "This message was not sent."
         )
-    if granted := re.match(r"\s*approve\s+(.+)", prompt, re.IGNORECASE | re.DOTALL):
-        for tid in resolve(granted[1]):
+    approved = resolve(prompt)
+    if approved is None and APPROVES_SOMETHING.match(prompt):
+        block(
+            "Type `approve <id>` or `approve phase <n>` as the whole message, with nothing else in it: other words "
+            "beside an approval, such as `but not P1-02`, would approve what they name too. This message was not sent."
+        )
+    if approved is not None:
+        for tid in approved:
             basis = current_basis(tid)
             if not basis:
                 notes.append(f"{tid} has no written plan to approve yet.")

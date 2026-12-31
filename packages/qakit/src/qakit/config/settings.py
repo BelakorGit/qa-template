@@ -30,7 +30,10 @@ _ABSENT = object()
 
 
 class ConfigError(Exception):
-    """Settings are missing or invalid. The message names each variable to set, or file to fix, and quotes no value."""
+    """Settings are missing or invalid.
+
+    The message names each variable to set, or file or secret store to fix, and quotes no value.
+    """
 
 
 class Layer(NamedTuple):
@@ -115,7 +118,8 @@ class Settings(BaseSettings):
 def load_settings(project: Path = Path(), /, **overrides: Any) -> Settings:
     """Build the settings of the project folder; `overrides` are the command-line options and beat every other source.
 
-    Raises ConfigError with one line per problem, each starting with the variable to set or the file to fix.
+    Raises ConfigError with one line per problem, each starting with the variable to set, or the file or secret store to
+    fix.
     """
     return load_with_layers(project, **overrides)[0]
 
@@ -212,9 +216,12 @@ def _layers(
         *(Layer(f"secret store {type(source).__name__}", source) for source in plugin_secret_sources(settings_cls)),
         *(Layer(name, _toml_source(settings_cls, project, name)) for name in files),
     )
-    if chosen is None and selected_env(*(layer.source for layer in lower)) not in (None, DEFAULT_ENV):
-        # These sources are read after the file is picked, so the run would get another environment's flags.
-        raise ConfigError(f"{_variable('env')}: set it here, in .env or as an option, not in TOML or a secret store")
+    # These sources are read after the environment's file is picked, so `env` in one of them contradicts that choice or
+    # does nothing. It is refused whatever it says (section 7).
+    misplaced = [layer.label for layer in lower if selected_env(layer.source) is not None]
+    if misplaced:
+        advice = f"env can't be set here; use {_variable('env')}, in the environment or .env, or an option"
+        raise ConfigError("\n".join(f"{label}: {advice}" for label in misplaced))
     return (*explicit, *lower)
 
 

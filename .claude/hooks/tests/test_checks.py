@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import importlib.util
 import json
 import subprocess
 from pathlib import Path
@@ -95,3 +96,26 @@ def test_base_finds_a_main_behind_github(repo: Repo, tmp_path: Path) -> None:
     git(repo.root, "merge", "-q", "--ff-only", "main")
     repo.hook("checks.py", {}, "base")
     assert "base: ok" in repo.stdout
+
+
+def test_verify_says_whether_its_rounds_run_in_random_order(repo: Repo) -> None:
+    """The phase 0 gate: CLAUDE.md and the recipe said "random order", but without pytest-randomly the three rounds
+    ran in one order on one process, and nothing said so."""
+    repo.prompt("/implement-task P1-01")
+    repo.plan()
+    repo.prompt("approve P1-01")
+    repo.write("tests/test_calc.py", TEST)
+    repo.subagent("test-writer", PASS)
+    repo.write("pkg/calc.py", "def add(a, b):\n    return a + b\n")
+    green = verify_result(repo, "green")
+    randomly = importlib.util.find_spec("pytest_randomly") is not None  # the interpreter QA_BUILDER_PYTEST runs
+    assert green["order"] == ("random" if randomly else "fixed")
+    assert ("pytest-randomly" in repo.stdout) is not randomly, repo.stdout
+
+
+def test_the_config_lint_compiles_every_regex_of_the_policy(repo: Repo) -> None:
+    """The phase 0 gate found five regex keys of policy.toml that the lint skipped, such as secret_text."""
+    policy = repo.root / ".claude/hooks/policy.toml"
+    policy.write_text(policy.read_text().replace("secret_text = '", "secret_text = '(", 1))
+    repo.hook("checks.py", {}, "config")
+    assert "policy.toml: bad regex" in repo.stdout

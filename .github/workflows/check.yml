@@ -35,5 +35,7 @@ jobs:
         run: just setup
       - name: Every check
         run: just check
+      # Also when a check above failed.
       - name: Scan the whole history for secrets
+        if: ${{ !cancelled() }}
         run: just scan-history

@@ -17,8 +17,12 @@ from _lib import (
     NAME_THE_SKIP,
     ROOT,
     SERIOUS,
+    START_TASK,
     STATE,
+    active_task,
     ast_hash,
+    branch,
+    branch_task,
     change_hash,
     changed_files,
     changed_since_red,
@@ -44,6 +48,7 @@ from _lib import (
     snapshot,
     split_shell,
     staged_standins,
+    task_problem,
     test_signature,
     weakened,
 )
@@ -83,10 +88,13 @@ def parse_commit(segment: str) -> tuple[str | None, bool, list[str]]:
             False,
             ["Run `git commit` directly, without git options before `commit`."],
         )
-    args, parts, stage_all, problems = argv[2:], [], False, []
+    # -n, --no-verify, --amend, paths and the options that commit other content, also shortened or in a group
+    args, parts, stage_all, problems = argv[2:], [], False, commit_flag_problems(argv[2:])
     i = 0
     while i < len(args):
         arg = args[i]
+        if arg == "--":
+            break
         if arg in ("-m", "--message"):
             if i + 1 < len(args):
                 parts.append(args[i + 1])
@@ -100,10 +108,7 @@ def parse_commit(segment: str) -> tuple[str | None, bool, list[str]]:
             stage_all = True
         elif arg in NEEDS_MESSAGE or arg.startswith(("--file=", "--template=")):
             problems.append("Pass the message with -m, so the gate can read it.")
-        elif arg.startswith("--"):
-            problems += commit_flag_problems([arg])  # --no-verify and --amend, also shortened
         elif re.fullmatch(r"-[a-zA-Z]\S*", arg):  # a group of short options, such as -am or -anm
-            problems += commit_flag_problems([arg])
             for pos in range(1, len(arg)):
                 flag, rest = arg[pos], arg[pos + 1 :]
                 stage_all = stage_all or flag == "a"
@@ -136,6 +141,26 @@ def unstaged_paths(stage_all: bool) -> list[str]:
     return found
 
 
+def task_identity(tid: str) -> list[str]:
+    """The task the message names must be the one everything else is for: the active task, and the branch's.
+
+    The phase 0 gate found that the gate took the task from the message alone, so a commit could name a task whose
+    plan, tests and records were not the ones of the change. The records are checked against the task too, in gate().
+    """
+    problems = []
+    active, named = active_task(), branch_task()
+    if active and active != tid:
+        problems.append(
+            f"The message names {tid}, but the active task is {active}: name the task the change is for, or the "
+            f"person starts {tid} by {START_TASK.format(tid)}."
+        )
+    if named and named != tid:
+        problems.append(f"The message names {tid}, but the branch {branch()} is for {named}.")
+    if not problems and (problem := task_problem()):
+        problems.append(problem)
+    return problems
+
+
 def gate(
     message: str | None,
     problems: list[str],
@@ -158,6 +183,7 @@ def gate(
     tid = match.group("task")
     if not load_task(tid):
         return [*problems, f"There is no task file docs/progress/tasks/{tid}.md."]
+    problems += task_identity(tid)
     if staged := staged_standins():
         problems.append(
             "Empty placeholders of the sandbox are staged; they are no part of the task. "
@@ -187,10 +213,17 @@ def gate(
     verify = found.get("verify-run") or {}
     if verify.get("status") != "pass":
         problems.append(f"No passing `just verify` for this exact diff ({diff}); run it after the last change.")
+    elif verify.get("task") != tid:
+        problems.append(
+            f"The passing `just verify` for this diff ran for {verify.get('task')}, not {tid}; run it again."
+        )
     for reviewer in required_reviewers(files):
         record = found.get(reviewer)
         if not record:
             problems.append(f"No {reviewer} record for this diff ({diff}); review again after the last change.")
+            continue
+        if record.get("task") != tid:
+            problems.append(f"The {reviewer} record for this diff was filed under {record.get('task')}, not {tid}.")
             continue
         serious = [f for f in record.get("findings", []) if f.get("severity") in SERIOUS]
         if serious or record.get("verdict") not in ("pass", "pass_with_minors"):
@@ -211,7 +244,9 @@ def gate(
                     "The test-writer's tests were never shown failing before the code existed; "
                     "run `just verify red` right after the test-writer."
                 )
-            elif unseen := changed_since_red(red["tests"], snap.get("files", {}), accepted):
+            elif unseen := changed_since_red(
+                red["tests"], snap.get("files", {}), accepted, red.get("unrun"), red.get("scaffolds")
+            ):
                 problems.append(
                     "Tests changed after the red run in ways it never saw: "
                     + "; ".join(unseen[:5])

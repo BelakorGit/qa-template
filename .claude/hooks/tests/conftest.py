@@ -124,20 +124,38 @@ class Repo:
         path = "docs/progress/tasks/P1-01.md"
         self.write(path, self.read(path).replace(PLACEHOLDER, text))
 
-    def subagent(self, agent: str, record: dict[str, Any], active: bool = False) -> dict[str, Any]:
+    def start(self, agent: str, agent_id: str) -> dict[str, Any]:
+        """SubagentStart, which Claude Code sends before a subagent's first turn: record.py notes the diff it starts
+        on, and files a reviewer's record only for that diff."""
+        return self.hook("record.py", {"hook_event_name": "SubagentStart", "agent_id": agent_id, "agent_type": agent})
+
+    def subagent(
+        self,
+        agent: str,
+        record: dict[str, Any],
+        active: bool = False,
+        agent_id: str = "sub-1",
+        started: bool = True,
+    ) -> dict[str, Any]:
+        """A subagent that starts on the current diff and returns its record as text, at SubagentStop."""
+        if started:
+            self.start(agent, agent_id)
         message = "Done.\n```json\n" + json.dumps(record) + "\n```"
         return self.hook(
             "record.py",
             {
                 "hook_event_name": "SubagentStop",
+                "agent_id": agent_id,
                 "agent_type": agent,
                 "last_assistant_message": message,
                 "stop_hook_active": active,
             },
         )
 
-    def handback(self, agent: str, message: str, agent_id: str = "agent-1") -> dict[str, Any]:
-        """A background subagent handing its report back through the SubagentHandback tool."""
+    def handback(self, agent: str, message: str, agent_id: str = "agent-1", started: bool = True) -> dict[str, Any]:
+        """A background subagent, started on the current diff, handing its report back through SubagentHandback."""
+        if started:
+            self.start(agent, agent_id)
         return self.hook(
             "record.py",
             {

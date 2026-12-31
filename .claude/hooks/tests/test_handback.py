@@ -112,3 +112,76 @@ def test_the_snapshot_keeps_new_tests_and_tests_the_test_writer_touched(repo: Re
     ]
     assert decision(repo.edit("tests/test_old.py", "def test_old():\n    assert True, 'again'\n")) is None
     assert decision(repo.edit("tests/test_both.py", "def test_both():\n    assert True\n")) == "deny"
+
+
+def _spawn(repo: Repo, agent: str) -> dict:
+    """PreToolUse(Agent): the main session starts a subagent; Claude Code sends SubagentStart after it."""
+    return repo.hook(
+        "record.py",
+        {
+            "hook_event_name": "PreToolUse",
+            "tool_name": "Agent",
+            "tool_input": {"subagent_type": agent, "description": "Review", "prompt": "Review the diff."},
+        },
+    )
+
+
+def _reviews(repo: Repo) -> list:
+    return list((repo.root / ".claude/state/records").glob("*/code-reviewer.json"))
+
+
+def test_a_review_is_filed_only_for_the_diff_it_started_on(repo: Repo) -> None:
+    """The phase 0 gate: a review was filed under the diff at hand-back, so code changed while a reviewer ran got
+    that reviewer's pass."""
+    repo.start("code-reviewer", "r1")
+    repo.write("pkg/calc.py", "def add(a, b):\n    return a + b\n")
+
+    out = repo.handback("code-reviewer", json.dumps(PASS), agent_id="r1", started=False)
+
+    assert "the diff changed while it ran" in out.get("systemMessage", "")
+    assert _reviews(repo) == []
+    assert repo.handback("code-reviewer", json.dumps(PASS), agent_id="r2") == {}
+    assert len(_reviews(repo)) == 1
+
+
+def test_a_resumed_reviewer_keeps_the_diff_it_first_started_on(repo: Repo) -> None:
+    """SubagentStart fires again when a subagent resumes; the diff it first saw still counts."""
+    repo.start("code-reviewer", "r1")
+    repo.write("pkg/calc.py", "def add(a, b):\n    return a + b\n")
+    repo.start("code-reviewer", "r1")
+
+    out = repo.subagent("code-reviewer", PASS, agent_id="r1", started=False)
+
+    assert "the diff changed while it ran" in out.get("systemMessage", "")
+    assert _reviews(repo) == []
+
+
+def test_without_subagent_start_the_diff_at_the_spawn_counts(repo: Repo) -> None:
+    """A Claude Code that sends no SubagentStart: the diff when the main session started the reviewer counts."""
+    _spawn(repo, "code-reviewer")
+    assert repo.handback("code-reviewer", json.dumps(PASS), agent_id="r1", started=False) == {}
+    assert len(_reviews(repo)) == 1
+
+    _spawn(repo, "code-reviewer")
+    repo.write("pkg/calc.py", "def add(a, b):\n    return a + b\n")
+    out = repo.handback("code-reviewer", json.dumps(PASS), agent_id="r2", started=False)
+    assert "the diff changed while it ran" in out.get("systemMessage", "")
+
+
+def test_a_review_nothing_saw_start_is_not_filed(repo: Repo) -> None:
+    out = repo.handback("code-reviewer", json.dumps(PASS), agent_id="r1", started=False)
+
+    assert "nothing noted the diff it started on" in out.get("systemMessage", "")
+    assert _reviews(repo) == []
+
+
+def test_the_test_writer_files_under_the_diff_it_made(repo: Repo) -> None:
+    """Writing tests changes the diff: that is the test-writer's job, so its record isn't held to its start."""
+    repo.prompt("/implement-task P1-01")
+    repo.plan()
+    repo.prompt("approve P1-01")
+    repo.start("test-writer", "tw")
+    repo.write("tests/test_calc.py", TEST)
+
+    assert repo.handback("test-writer", json.dumps(PASS), agent_id="tw", started=False) == {}
+    assert (repo.root / ".claude/state/snapshots/P1-01.json").exists()

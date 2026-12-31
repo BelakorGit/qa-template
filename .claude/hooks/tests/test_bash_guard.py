@@ -62,6 +62,47 @@ from conftest import Repo, decision
         "echo '[tool.pytest]' >> packages/sut/pyproject.toml",
         # A commit is a command of its own: the gate looks before the command runs (test_git_commands.py has more)
         "git add -A && git commit -m 'feat(x): y [P1-01]'",
+        # The phase 0 gate: git options before the subcommand hid these from the deny rules
+        "git -C . push --force origin feature",
+        "git -C . push origin +feature",
+        "git -C . push origin main",
+        "git -C . reset --hard",
+        "git -C . clean -fdx",
+        "git -C . stash clear",
+        "git -C . checkout -- .",
+        "git -C . apply /tmp/change.patch",
+        # ... and more pushes and discards, read from git's own words
+        "git push --all",
+        "git push --mirror origin",
+        "git push origin :",
+        "git push origin HEAD:refs/heads/main",
+        "git push -uf origin feature",
+        "git push origin :feature",
+        "git restore .",
+        "git checkout -f",
+        "git switch --discard-changes feature",
+        # A cd into a protected folder, or out of a folder, is followed
+        "cd .claude/hooks && rm policy.toml",
+        "cd .claude && echo x > settings.json",
+        "cd docs && echo x > progress/tasks/P1-01.md",
+        "cd docs && rm -rf blueprint",
+        "pushd tests && rm ../justfile",
+        "(cd docs && ls) && rm justfile",
+        "cd .claude/hooks && python3 -c \"open('policy.toml', 'w')\"",
+        "cd .claude && bash -c 'rm hooks/policy.toml'",
+        "git -C .claude checkout HEAD~1 -- hooks/policy.toml",
+        "git -C docs restore blueprint/README.md",
+        # A protected folder without its final slash, a shell pattern, and dd's of=
+        "rm -rf .github",
+        "rm -rf docs/progress/tasks",
+        "rm -rf .gith*",
+        "mv docs/blue* /tmp/",
+        "dd if=/dev/zero of=.claude/hooks/policy.toml",
+        # ruff's and pyright's configuration define green too
+        "echo x > tests/ruff.toml",
+        "cp /tmp/rules .ruff.toml",
+        "echo '{}' > pyrightconfig.json",
+        "rm tests/ruff.toml",
     ],
 )
 def test_refused(repo: Repo, command: str) -> None:
@@ -95,6 +136,19 @@ def test_refused(repo: Repo, command: str) -> None:
         "cat framework_tests/pytest.ini",
         "cat > /tmp/proto/pytest.ini <<'EOF'\n[pytest]\nEOF",
         "uv run pytest framework_tests -q > /tmp/run.log",
+        # A task branch, pushed by name, and everyday git that keeps the work
+        "git push origin task/P1-01",
+        "git push -u origin task/P1-01",
+        "git -C . push origin task/P1-01",
+        "git clean -n",
+        "git stash pop",
+        "git restore --staged .",
+        "git switch -c task/P1-01",
+        "git checkout -b task/P1-01",
+        # A cd to an unprotected folder, inside the project or outside it
+        "cd build && rm -rf out",
+        "cd /tmp && rm -rf scratch",
+        "cd docs && cat blueprint/README.md",
     ],
 )
 def test_allowed(repo: Repo, command: str) -> None:
@@ -112,7 +166,12 @@ def test_allowed(repo: Repo, command: str) -> None:
         ("security-reviewer", "find . -name '*.py' -delete", False),
         ("verifier", "just verify red", True),
         ("verifier", "just verify", True),
-        ("verifier", "just verify red 2>&1 | tail -40", True),
+        # Only the bare recipe: a pipe reports its last command's exit code, as the phase 0 gate's runs of
+        # `just check` did, and record.py files only the bare `just verify red`, which P0-14's run with 2>&1 wasn't
+        ("verifier", "just verify red 2>&1", False),
+        ("verifier", "just check 2>&1", False),
+        ("verifier", "just verify red 2>&1 | tail -40", False),
+        ("verifier", "just check; echo done", False),
         ("verifier", "just check", True),
         ("verifier", "just check-product", True),
         ("verifier", "just check-kit", True),
@@ -126,10 +185,49 @@ def test_allowed(repo: Repo, command: str) -> None:
         ("verifier", "uv run pytest tests", False),
         ("verifier", "git commit -m 'x [P1-01]'", False),
         ("code-reviewer", "cat .env.local", False),
+        # The phase 0 gate: a single &, a substitution and --output got past the list
+        ("code-reviewer", "cat pkg/calc.py & rm -rf pkg", False),
+        ("code-reviewer", "cat $(rm -rf pkg)", False),
+        ("code-reviewer", "cat `rm -rf pkg`", False),
+        ("code-reviewer", "git diff --output=/tmp/out HEAD", False),
+        ("security-reviewer", "rg --pre sh pattern .", False),
+        ("security-reviewer", "find . -name '*.py' -fls /tmp/out", False),
+        ("pattern-reviewer", "sort -o pkg/calc.py pkg/calc.py", False),
+        # A substitution that only reads is fine, and so is a search for a refused command's words
+        ("code-reviewer", "git diff $(git merge-base HEAD HEAD)", True),
+        ("code-reviewer", "diff <(git show HEAD:pkg/calc.py) pkg/calc.py", True),
+        ("security-reviewer", "grep -rn 'rm -rf' .claude/hooks", True),
+        ("code-reviewer", "git diff HEAD 2>&1 | head -50", True),
     ],
 )
 def test_read_only_agents(repo: Repo, agent: str, command: str, allowed: bool) -> None:
     assert (decision(repo.bash(command, agent)) is None) is allowed
+
+
+def test_the_deny_rules_hold_for_read_only_agents_too(repo: Repo) -> None:
+    """The phase 0 gate found that the deny rules didn't run for them: their list was all that stood in the way, so
+    a wider list would have let a reviewer force a push. Here the list lets them run any git command."""
+    policy = repo.root / ".claude/hooks/policy.toml"
+    text = policy.read_text()
+    policy.write_text(text.replace("readonly_allow = ['^git\\s+(", "readonly_allow = ['^git\\s+(push|reset|"))
+    assert decision(repo.bash("git status", "code-reviewer")) is None
+    for command in ("git push --force origin feature", "git -C . push origin main", "git reset --hard"):
+        assert decision(repo.bash(command, "code-reviewer")) == "deny", command
+
+
+def test_a_cd_the_guard_cant_follow_says_so(repo: Repo) -> None:
+    out = repo.bash('cd "$(git rev-parse --show-toplevel)" && rm notes.txt')
+    assert decision(out) == "deny"
+    assert "cd or pushd the guard can't follow" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert decision(repo.bash('cd "$(git rev-parse --show-toplevel)" && cat notes.txt')) is None
+
+
+def test_the_verifier_runs_a_recipe_as_the_whole_command(repo: Repo) -> None:
+    """The phase 0 gate's three runs of `just check` piped their output to tail, whose exit code the Bash tool
+    reported, so their exit codes were lost."""
+    out = repo.bash("just check 2>&1 | tail -50", "verifier")
+    assert decision(out) == "deny"
+    assert "exit code" in out["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 def test_a_refused_command_inside_quotes_says_why(repo: Repo) -> None:

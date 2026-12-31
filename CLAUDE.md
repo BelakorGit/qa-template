@@ -17,7 +17,8 @@ disagree, stop and propose an ADR with /new-adr; never deviate silently.
 
 ## Commands
 - just check-fast: format, lint and types on changed files, in seconds
-- just verify: static checks, then the task's tests three times in random order
+- just verify: static checks, then the task's tests three times (in random order and in parallel once
+  pytest-randomly and pytest-xdist are installed; it says when they aren't)
 - just verify red: proves the test-writer's new tests fail before the code exists
 - just check: every check, the product's and the builder kit's. It takes minutes, so run it in the
   background, or in parts: just check-product and just check-kit

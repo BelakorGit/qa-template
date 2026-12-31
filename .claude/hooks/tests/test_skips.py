@@ -82,13 +82,28 @@ def run_verify(repo: Repo, mode: str) -> tuple[dict[str, Any], str]:
 
 
 def test_a_test_that_skips_without_the_code_never_proves_it(repo: Repo) -> None:
+    """Since the phase 0 gate the red run refuses it at once: a red run in which every new test skipped passed."""
     start(repo)
     repo.write("tests/test_calc.py", SKIPS_WITHOUT_THE_CODE)
     repo.subagent("test-writer", PASS)
     red, printed = run_verify(repo, "red")
-    assert red["status"] == "pass", printed
+    assert red["status"] == "fail", printed
     assert [name.rsplit("::", 1)[-1] for name in red["skipped"]] == ["test_add"]
     assert "were skipped, so this run didn't see them fail" in printed
+    assert not (repo.root / ".claude/state/red/P1-01.json").exists()
+
+
+def test_a_red_run_from_before_this_rule_still_catches_the_skip_once_the_code_exists(repo: Repo) -> None:
+    """A red run stored before the red run refused skips: the green run still compares the outcomes."""
+    start(repo)
+    repo.write("tests/test_calc.py", SKIPS_WITHOUT_THE_CODE)
+    repo.subagent("test-writer", PASS)
+    run_verify(repo, "red")
+    snap = json.loads((repo.root / ".claude/state/snapshots/P1-01.json").read_text())
+    red = {"mode": "red", "status": "pass", "task": "P1-01", "snapshot": snap["id"], "failed": [], "tests": {}}
+    red["skipped"] = ["tests.test_calc::test_add"]
+    (repo.root / ".claude/state/red").mkdir(parents=True, exist_ok=True)
+    (repo.root / ".claude/state/red/P1-01.json").write_text(json.dumps(red))
     repo.write("pkg/calc_v2.py", CODE)
     green, printed = run_verify(repo, "green")
     assert green["status"] == "fail"
@@ -110,16 +125,42 @@ def test_a_test_a_conftest_hook_skips_once_the_code_exists_is_refused(repo: Repo
     assert "test_add failed in the red run and is skipped now" in printed
 
 
-def test_a_test_skipped_in_both_runs_is_left_alone(repo: Repo) -> None:
-    """It needs something this machine lacks: it ran in neither run, so neither proves anything about it."""
+ACCEPTED = (
+    "Change pkg/calc.py only; tests/test_calc.py proves it. `tests/test_calc.py::test_with_the_tool` skips on this "
+    "machine, which lacks the tool (P1-01)."
+)
+
+
+def test_a_test_skipped_in_the_red_run_needs_the_plan_to_accept_the_skip(repo: Repo) -> None:
+    """The phase 0 gate: a red run in which a new test skipped passed, and the green run took a test skipped in both,
+    which no run saw fail. Now the red run refuses the skip unless the approved plan accepts it, with its ticket."""
     start(repo)
     repo.write("tests/test_calc.py", SKIPPED_IN_BOTH)
+    repo.subagent("test-writer", PASS)
+    red, printed = run_verify(repo, "red")
+    assert red["status"] == "fail", printed
+    assert "test_with_the_tool" in printed
+    assert "names its ticket in its reason" in printed
+
+
+def test_a_skip_the_plan_accepts_passes_both_runs_until_the_plan_drops_it(repo: Repo) -> None:
+    repo.prompt("/implement-task P1-01")
+    repo.plan(ACCEPTED)
+    repo.prompt("approve P1-01")
+    repo.write("tests/test_calc.py", SKIPPED_IN_BOTH.replace('reason="needs a tool', 'reason="(P1-01) needs a tool'))
     repo.subagent("test-writer", PASS)
     red, printed = run_verify(repo, "red")
     assert red["status"] == "pass", printed
     repo.write("pkg/calc.py", CODE)
     green, printed = run_verify(repo, "green")
     assert green["status"] == "pass", printed
+
+    task = "docs/progress/tasks/P1-01.md"
+    repo.write(task, repo.read(task).replace(ACCEPTED, "Change pkg/calc.py only; tests/test_calc.py proves it."))
+    repo.prompt("approve P1-01")
+    green, printed = run_verify(repo, "green")
+    assert green["status"] == "fail"
+    assert "test_with_the_tool was skipped in the red run and is skipped now, so no run saw it fail" in printed
 
 
 HELPERS = """import pytest
@@ -202,3 +243,27 @@ def test_a_red_run_from_before_this_count_compares_what_it_has() -> None:
     assert (
         changed_since_red({"tests/test_x.py": old}, {"tests/test_x.py": {"functions": test_signature(HELPERS)}}) == []
     )
+
+
+def test_a_nested_class_names_every_class_and_a_class_marker_counts() -> None:
+    """pytest names a test in a nested class with every class; a skip on a class skips each test in it."""
+    source = (
+        "import pytest\n\n\n@pytest.mark.skip(reason='later (BUG-1)')\nclass TestA:\n    class TestB:\n"
+        "        def test_c(self):\n            assert True\n"
+    )
+    found = test_signature(source)
+    assert "TestA::TestB::test_c" in found
+    assert found["TestA::TestB::test_c"]["skips"] > 0
+    assert found["TestA::TestB::test_c"]["tickets"] == ["BUG-1"]
+
+
+def test_the_tickets_of_a_skip_come_from_its_reason_or_the_helper_it_uses() -> None:
+    source = (
+        "import pytest\n\nneeds_bash = pytest.mark.skipif(True, reason='no bash (P0-12)')\n\n\n"
+        "@needs_bash\ndef test_a():\n    assert True\n\n\n"
+        "@pytest.mark.skipif(True, reason='later')\ndef test_b():\n    assert True\n"
+    )
+    found = test_signature(source)
+    assert found["test_a"]["tickets"] == ["P0-12"]
+    assert found["test_b"]["tickets"] == []
+    assert found["<module>"]["tickets"] == ["P0-12"]
