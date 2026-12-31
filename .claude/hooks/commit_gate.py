@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """PreToolUse(Bash, if `git commit *`): the definition of done for one task.
 
-Agents without Claude Code hooks run it by hand before committing:
-    python3 .claude/hooks/commit_gate.py --check "<commit message>"
+By hand, `python3 .claude/hooks/commit_gate.py --check "<commit message>"` says what it would refuse. Only the hooks
+store the records it reads, so for an agent without them it passes only a commit that changes nothing outside
+docs/progress/ (AGENTS.md).
 """
 
 from __future__ import annotations
@@ -44,6 +45,7 @@ from _lib import (
     required_reviewers,
     runs_commit,
     sandbox_standins,
+    shell_words,
     skips_the_plan_names,
     snapshot,
     split_shell,
@@ -52,6 +54,7 @@ from _lib import (
     test_signature,
     weakened,
 )
+from _lib import argv as words_of
 
 NEEDS_MESSAGE = (
     "-F",
@@ -73,13 +76,15 @@ def parse_commit(segment: str) -> tuple[str | None, bool, list[str]]:
     The first -m is the subject the gate checks; later ones are body paragraphs, as git joins them.
     """
     try:
-        argv = shlex.split(segment)
+        shlex.split(segment)  # a quote left open: the shell wouldn't run it either
     except ValueError:
         return (
             None,
             False,
             ["The gate could not read this command; commit with -m '<message>'."],
         )
+    # The words git gets, without redirections: the phase 0 gate's second round found `2>&1` taken for a path.
+    argv = words_of(shell_words(segment))
     while argv and re.fullmatch(r"\w+=.*", argv[0]):
         argv.pop(0)
     if len(argv) < 2 or argv[0] != "git" or argv[1] != "commit":
@@ -156,7 +161,8 @@ def task_identity(tid: str) -> list[str]:
         )
     if named and named != tid:
         problems.append(f"The message names {tid}, but the branch {branch()} is for {named}.")
-    if not problems and (problem := task_problem()):
+    # Only with the hooks is there an active task: an agent without them commits on task/<id> by hand (AGENTS.md).
+    if active and not problems and (problem := task_problem()):
         problems.append(problem)
     return problems
 

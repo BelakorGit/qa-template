@@ -140,3 +140,19 @@ def test_a_skip_needs_one_sentence_that_says_skip_and_a_ticket_in_both(
 
     assert decision(out) == "deny"
     assert "tests/test_calc.py::test_add gained a skip or xfail after the red run" in reason(out)
+
+
+def test_a_skip_without_a_ticket_next_to_one_the_plan_accepts_is_refused(repo: Repo) -> None:
+    """The second round of the phase 0 gate: the tickets of a test's skips were pooled, so a bare skip passed next to
+    one whose ticket the plan gives."""
+    start(repo, ["test_add"])
+    repo.write("tests/test_calc.py", TEST)
+    repo.subagent("test-writer", PASS)
+    repo.verify("red")
+    repo.write("tests/test_calc.py", SKIPPED + "@pytest.mark.skip\n" + TEST)
+    repo.subagent("test-writer", PASS)
+
+    out = finish(repo)
+
+    assert decision(out) == "deny"
+    assert "tests/test_calc.py::test_add gained a skip or xfail after the red run" in reason(out)

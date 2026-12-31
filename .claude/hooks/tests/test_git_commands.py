@@ -171,3 +171,10 @@ def test_the_gate_refuses_a_commit_of_chosen_paths(ready: Repo) -> None:
         assert decision(out) == "deny", command
         assert "Commit what is staged" in out["hookSpecificOutput"]["permissionDecisionReason"], command
     assert decision(ready.gate(f"git commit -m {MESSAGE}")) is None
+
+
+def test_the_gate_reads_a_redirection_as_no_path(ready: Repo) -> None:
+    """The second round of the phase 0 gate: since PR #29 the gate took `2>&1` for a path and refused the commit,
+    though bash_guard lets it through and git never sees it."""
+    for command in (f"git commit -m {MESSAGE} 2>&1", f"git commit -m {MESSAGE} > /tmp/commit.log"):
+        assert decision(ready.gate(command)) is None, command

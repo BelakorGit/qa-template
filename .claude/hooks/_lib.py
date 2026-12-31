@@ -128,12 +128,31 @@ Segment = tuple[str, str, str]
 
 
 # One pass of a character scanner; splitting it up would scatter the quote and heredoc state.
+def _inline_heredocs(command: str, i: int, pending: list[tuple[str, bool]], head: list[str]) -> int:
+    """Inside `$(...)` or backquotes: keep the bodies of the heredocs that start at i in the head, delimiter lines
+    included, and return where they end."""
+    n = len(command)
+    for delimiter, strip_tabs in pending:
+        while i < n:
+            j = command.find("\n", i)
+            end = n if j == -1 else j
+            line = command[i:end]
+            head.append(command[i : n if j == -1 else j + 1])
+            i = n if j == -1 else j + 1
+            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                break
+    pending.clear()
+    return i
+
+
 def split_shell(command: str) -> tuple[list[Segment], list[tuple[int, int]]]:  # noqa: PLR0912, PLR0915
-    """Split at `&&`, `||`, `;`, `|`, `|&`, `&` and newlines outside quotes and heredoc bodies.
+    """Split at `&&`, `||`, `;`, `|`, `|&`, `&` and newlines outside quotes, heredoc bodies, `$(...)` and backquotes.
 
     Returns each command as (head, body, separator): the head is its text with any quoted strings,
     even ones that span lines; the body is the text of its heredocs; the separator is what ended it.
-    Also returns the spans of quoted text.
+    Also returns the spans of quoted text. A `$(...)` or backquoted command stays whole in the head of the command
+    around it, heredocs included, as `substitutions` reads it from there: the second round of the phase 0 gate found
+    that `x=$(cd docs; rm -rf blueprint)` was split at its `;`, so the cd was lost.
     """
     found: list[Segment] = []
     spans: list[tuple[int, int]] = []
@@ -141,6 +160,7 @@ def split_shell(command: str) -> tuple[list[Segment], list[tuple[int, int]]]:  #
     body: list[str] = []
     pending: list[tuple[str, bool]] = []
     quote, start, i, n = "", 0, 0, len(command)
+    nested, backquoted = 0, False  # open `$(` and the `(` inside one; inside a backquoted command
 
     def flush(separator: str = "") -> None:
         text = "".join(head).strip()
@@ -171,6 +191,15 @@ def split_shell(command: str) -> tuple[list[Segment], list[tuple[int, int]]]:  #
             head.append(command[i : i + 2])
             i += 2
             continue
+        if c == "`":
+            backquoted = not backquoted
+        elif command.startswith("$(", i) and not command.startswith("$((", i):
+            nested += 1
+            head.append("$(")
+            i += 2
+            continue
+        elif nested and c in "()":
+            nested += 1 if c == "(" else -1
         if command.startswith("<<<", i):
             head.append("<<<")
             i += 3
@@ -179,6 +208,12 @@ def split_shell(command: str) -> tuple[list[Segment], list[tuple[int, int]]]:  #
             pending.append((match.group(3), match.group(1) == "-"))
             head.append(match.group(0))
             i = match.end()
+            continue
+        if nested or backquoted:  # its separators, newlines and heredocs belong to the command around it
+            head.append(c)
+            i += 1
+            if c == "\n":
+                i = _inline_heredocs(command, i, pending, head)
             continue
         if c == "\n":
             i += 1
@@ -387,7 +422,12 @@ def shell_words(text: str) -> list[Word]:  # noqa: PLR0912, PLR0915
 
 def substitutions(text: str) -> list[str]:
     """The code inside each `$(...)`, `<(...)`, `>(...)` and backquoted command of the text, in double quotes too."""
-    found: list[str] = []
+    return [text[start:end] for start, end in substitution_spans(text)]
+
+
+def substitution_spans(text: str) -> list[tuple[int, int]]:
+    """Where the code inside each substitution of the text starts and ends, as `substitutions` finds them."""
+    found: list[tuple[int, int]] = []
     quote, i, n = "", 0, len(text)
     while i < n:
         c = text[i]
@@ -410,13 +450,13 @@ def substitutions(text: str) -> list[str]:
                     continue
                 depth += {"(": 1, ")": -1}.get(text[j], 0)
                 j += 1
-            found.append(text[i + 2 : j - 1 if depth == 0 else n])
+            found.append((i + 2, j - 1 if depth == 0 else n))
             i = j
         elif c == "`":
             j = i + 1
             while j < n and text[j] != "`":
                 j += 2 if text[j] == "\\" else 1
-            found.append(text[i + 1 : j])
+            found.append((i + 1, min(j, n)))
             i = j + 1
         else:
             i += 1
@@ -992,15 +1032,29 @@ def _is_skip(node: ast.AST) -> bool:
 TICKET = re.compile(r"\b[A-Z][A-Z0-9]+-\d+\b")
 
 
+def _marks(nodes: Iterable[ast.AST]) -> list[ast.AST]:
+    """The skip and xfail markers and calls among these nodes, each once: a call such as `pytest.mark.skipif(...)`,
+    or a marker without one, such as `@pytest.mark.skip`, but not the call's own name."""
+    nodes = list(nodes)
+    names = {id(node.func) for node in nodes if isinstance(node, ast.Call) and _is_skip(node)}
+    return [node for node in nodes if _is_skip(node) and id(node) not in names]
+
+
+def _mark_tickets(mark: ast.AST) -> list[str]:
+    """The ticket ids in the text of one skip or xfail, such as in its reason; a marker without a call has none."""
+    texts = (n.value for n in ast.walk(mark) if isinstance(n, ast.Constant) and isinstance(n.value, str))
+    return sorted({ticket for text in texts for ticket in TICKET.findall(text)}) if isinstance(mark, ast.Call) else []
+
+
 def _tickets(nodes: Iterable[ast.AST]) -> set[str]:
     """The ticket ids in the text of the skip and xfail calls among these nodes, such as in a reason."""
-    found: set[str] = set()
-    for node in nodes:
-        if isinstance(node, ast.Call) and _is_skip(node):
-            for inner in ast.walk(node):
-                if isinstance(inner, ast.Constant) and isinstance(inner.value, str):
-                    found |= set(TICKET.findall(inner.value))
-    return found
+    return {ticket for mark in _marks(nodes) for ticket in _mark_tickets(mark)}
+
+
+def _each_mark_tickets(nodes: Iterable[ast.AST]) -> list[list[str]]:
+    """The tickets of each skip or xfail among these nodes: the second round of the phase 0 gate found that a skip
+    without one passed next to one the plan accepted, as their tickets were pooled."""
+    return [_mark_tickets(mark) for mark in _marks(nodes)]
 
 
 FunctionNode = ast.FunctionDef | ast.AsyncFunctionDef
@@ -1015,14 +1069,14 @@ def _helpers(tree: ast.Module) -> list[FunctionNode]:
     return found
 
 
-def _skipping_names(tree: ast.Module) -> dict[str, set[str]]:
-    """Module-level names that skip the tests that use them, with the tickets their skips name: a marker kept in a
-    variable, or a helper or fixture that holds a skip, such as `def needs_docker(): pytest.skip(...)`."""
-    names = {fn.name: _tickets(ast.walk(fn)) for fn in _helpers(tree) if any(map(_is_skip, ast.walk(fn)))}
+def _skipping_names(tree: ast.Module) -> dict[str, list[list[str]]]:
+    """Module-level names that skip the tests that use them, with the tickets of each of their skips: a marker kept
+    in a variable, or a helper or fixture that holds a skip, such as `def needs_docker(): pytest.skip(...)`."""
+    names = {fn.name: _each_mark_tickets(ast.walk(fn)) for fn in _helpers(tree) if any(map(_is_skip, ast.walk(fn)))}
     for stmt in tree.body:
         if isinstance(stmt, ast.Assign | ast.AnnAssign) and any(map(_is_skip, ast.walk(stmt))):
             targets = stmt.targets if isinstance(stmt, ast.Assign) else [stmt.target]
-            names |= {t.id: _tickets(ast.walk(stmt)) for t in targets if isinstance(t, ast.Name)}
+            names |= {t.id: _each_mark_tickets(ast.walk(stmt)) for t in targets if isinstance(t, ast.Name)}
     return names
 
 
@@ -1074,12 +1128,14 @@ def test_signature(source: str) -> dict[str, dict[str, Any]]:
             elif isinstance(node, FunctionNode) and node.name.startswith("test"):
                 inner = list(ast.walk(node))
                 used = _used(node, skipping)
+                each = _each_mark_tickets((*inherited, *inner)) + [t for name in sorted(used) for t in skipping[name]]
                 found[prefix + node.name] = {
                     "asserts": sum(map(_is_assert, inner)),
                     "assertions": sorted(ast.unparse(n) for n in inner if _is_assert(n)),
                     "skips": sum(map(_is_skip, (*inherited, *inner))),
                     "helper_skips": len(used),
-                    "tickets": sorted(_tickets((*inherited, *inner)).union(*(skipping[name] for name in used))),
+                    "tickets": sorted({ticket for tickets in each for ticket in tickets}),
+                    "skip_tickets": sorted(each),
                     "hash": _code_hash(node),
                 }
 
@@ -1090,6 +1146,7 @@ def test_signature(source: str) -> dict[str, dict[str, Any]]:
         "assertions": [],
         "skips": sum(map(_is_skip, outside)),
         "tickets": sorted(_tickets(outside)),
+        "skip_tickets": sorted(_each_mark_tickets(outside)),
         "hash": "",
     }
     in_helpers = [n for fn in _helpers(tree) for n in ast.walk(fn)]
@@ -1098,6 +1155,7 @@ def test_signature(source: str) -> dict[str, dict[str, Any]]:
         "assertions": [],
         "skips": sum(map(_is_skip, in_helpers)),
         "tickets": sorted(_tickets(in_helpers)),
+        "skip_tickets": sorted(_each_mark_tickets(in_helpers)),
         "hash": "",
     }
     return found
@@ -1152,8 +1210,8 @@ def plan_statements(text: str) -> list[str]:
 
 
 def skips_the_plan_names(tid: str | None) -> Accepted:
-    """Which gained skips the person accepted: those whose reason names a ticket, when one sentence of the approved
-    plan names the skip as `<path>::<name>`, says skip or xfail, and gives the same ticket.
+    """Which gained skips the person accepted: those of a test whose every skip names in its reason a ticket that one
+    sentence of the approved plan gives, where it names the test as `<path>::<name>` and says skip or xfail.
 
     P0-12 needed four skips that never fire on Linux, for Windows and for a project without .github/. The person
     had approved them in the plan, but the gate couldn't tell, so the person had to commit around it. The phase 0
@@ -1167,10 +1225,12 @@ def skips_the_plan_names(tid: str | None) -> Accepted:
 
     def accepted(path: str, name: str, info: dict[str, Any]) -> bool:
         node = re.compile(rf"(?<![\w./-]){re.escape(f'{path}::{name}')}(?![\w\[])")
-        tickets = set(info.get("tickets", []))
-        return any(
-            node.search(said) and SKIP_WORD.search(said) and tickets & set(TICKET.findall(said)) for said in statements
-        )
+        each = info.get("skip_tickets") or [info.get("tickets", [])]  # a snapshot from before skip_tickets
+        for said in statements:
+            named = set(TICKET.findall(said))
+            if node.search(said) and SKIP_WORD.search(said) and all(named & set(tickets) for tickets in each):
+                return True
+        return False
 
     return accepted
 
