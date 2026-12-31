@@ -277,6 +277,15 @@ def test_check_sets_up_a_fresh_machine_and_runs_every_check_and_the_history_scan
     assert commands.index(INSTALL_JUST) < commands.index("just setup"), commands
 
 
+def test_check_scans_the_history_even_when_just_check_fails() -> None:
+    """A red `just check` must not skip the scan for secrets, which runs unless someone cancels the run."""
+    steps = [step for step in _steps(_workflow(CHECK)) if "just scan-history" in _commands(step)]
+
+    assert len(steps) == 1, f"expected one step that runs `just scan-history`, found {len(steps)}"
+    condition = r"(?m)^\s*if:[ \t]*([\"']?)\$\{\{[ \t]*!cancelled\(\)[ \t]*\}\}\1[ \t]*$"
+    assert re.search(condition, steps[0]), steps[0]
+
+
 def test_the_windows_check_runs_weekly_on_demand_and_when_its_own_file_changes() -> None:
     """A schedule with one day of the week, a button, and pull requests that touch the workflow itself."""
     triggers = _triggers(_workflow(CHECK_WINDOWS))

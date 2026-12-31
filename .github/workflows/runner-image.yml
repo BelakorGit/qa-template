@@ -44,5 +44,10 @@ jobs:
           echo dummy > .env
           echo dummy > .env.local
           echo dummy > secrets/dummy.txt
+      # A Mac's own bash is 3.2, which can't parse everything that a newer one can.
+      - name: Parse the check scripts with macOS's version of bash
+        run: |
+          docker run --rm --volume "$PWD/docker:/d:ro" bash:3.2@sha256:cf0cad9724a4ef6abc3a94e83bb3b7622770ed3063f4a4827339c0ab62d2b643 bash -n /d/check.sh
+          docker run --rm --volume "$PWD/docker:/d:ro" bash:3.2@sha256:cf0cad9724a4ef6abc3a94e83bb3b7622770ed3063f4a4827339c0ab62d2b643 bash -n /d/in-image-checks.sh
       - name: Build the image and check it
         run: bash docker/check.sh
