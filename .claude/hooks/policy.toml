@@ -88,8 +88,8 @@ protected = [".claude/", "CLAUDE.md", "AGENTS.md", "REVIEW.md", "justfile", "doc
              "pyrightconfig.json", "pytest.ini", ".pytest.ini", "tox.ini", "setup.cfg", ".pre-commit-config.yaml",
              "prek.toml", ".gitleaks.toml", ".gitleaksignore", "tools/gitleaks.py", "docker/check.sh",
              ".devcontainer/", ".devcontainer.json"]
-write_commands = ['\bsed\b.*\s-i', '\bperl\b.*\s-\w*i', '\b(cp|mv|rm|rmdir|truncate|ln|chmod|chown|touch|install|dd|tee|unlink)\b',
-                  '\bpython3?\b.*\s-c\b', '\bgit\s+(checkout|restore|rm|mv)\b']
+write_commands = ['\bsed\b.*\s(-[a-zA-Z]*i|--i)', '\bperl\b.*\s-\w*i', '\b(cp|mv|rm|rmdir|truncate|ln|chmod|chown|touch|install|dd|tee|unlink)\b',
+                  '\bpython3?\b.*\s-c\b', '\bgit\s+(checkout|restore|rm|mv)\b', '\bfind\b.*\s-(delete|fprint0?|fprintf|fls)\b']
 # Code run by an interpreter from the command line, a heredoc or stdin; it may not touch the
 # protected paths, and it may not mention a credential file. `sh -c` and shell heredocs are
 # checked as commands themselves.
@@ -107,17 +107,19 @@ secret_text = '(?<![\w.-])\.env(\.(?!example\b|sample\b|template\b)[\w-]+)*(?![\
 # What the read-only subagents may run
 readonly_allow = ['^git\s+(diff|log|show|status|blame|ls-files|ls-tree|rev-parse|rev-list|merge-base|cat-file|grep)\b',
                   '^(ls|cat|head|tail|wc|grep|rg|find|tree|stat|file|sort|uniq|cut|diff|echo)\b',
-                  '^cd\s', '^python3\s+\.claude/hooks/checks\.py\s+(reviewers|next)\b',
-                  '^uv\s+run\s+pytest\b.*--collect-only']
+                  '^cd\s', '^python3\s+\.claude/hooks/checks\.py\s+(reviewers|next|records)\b',
+                  '^uv\s+run\s+pytest\b.*\s--co(llect-?only)?\b']
 # One recipe per command: just runs every recipe a command names, so `just check fix` would also run `fix`, which
 # rewrites files. verify takes its mode, and nothing else takes an argument.
 verifier_allow = ['^just\s+(verify(\s+(red|green))?|check(-fast|-kit|-product)?|hooks-test)\s*$',
                   '^gh\s+run\s+(view|list)\b',
                   '^git\s+(status|diff|log)\b', '^(cat|head|tail|grep|ls)\b']
-# What writes a file or runs another program from an allowed command: find's -delete, -exec, -ok and -fprint/-fls,
-# a redirection, tee, sed -i, --output (git diff, log and show, sort), sort -o, uniq with an output file, tree -o,
-# file -C, ripgrep's --pre, git grep's pager and sort's --compress-program
-readonly_forbid = '''(\s-delete\b|\s-exec(dir)?\b|\s-ok(dir)?\b|\s-fprint|\s-fls\b|(?<![<>&\d])>{1,2}|\btee\b|\bsed\b.*\s-i|\s--output\b|^sort\b[^|;&]*\s-[a-zA-Z]*o|^uniq\b(\s+-\S+)*(\s+[^-\s|;&]\S*){2}|^tree\b[^|;&]*\s-[a-zA-Z]*o\b|^file\b[^|;&]*\s-[a-zA-Z]*C|\s--pre\b|\bgit\s+grep\b.*\s(-O|--open-files-in-pager)|--compress-program)'''
+# What writes a file or runs another program from an allowed command, at a first, quick look: find's -delete, -exec,
+# -ok, -fprint and -fls, a redirection, tee and sed -i. bash_guard.py (writes_from_words) then reads the words each
+# program gets, so quotes, `1>` and shortened options hide nothing: it refuses every $(...), backquote and <(...),
+# and --output (git and sort), sort -o, uniq with an output file, tree -o, file -C, ripgrep's --pre, git grep's pager
+# and sort's --compress-program, which as patterns here also refused a search for those words.
+readonly_forbid = '''(\s-delete\b|\s-exec(dir)?\b|\s-ok(dir)?\b|\s-fprint|\s-fls\b|(?<![<>&\d])>{1,2}|\btee\b|\bsed\b.*\s(-[a-zA-Z]*i|--i))'''
 # git subcommands that make or rewrite commits without the pre-commit hook or the commit gate. bash_guard refuses
 # them however they're spelled, also through an alias; each task is one new commit through the gate.
 git_refused = ["am", "cherry-pick", "commit-tree", "fast-import", "filter-branch", "rebase", "revert"]

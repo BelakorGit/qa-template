@@ -2,8 +2,15 @@
 
 from __future__ import annotations
 
+import sys
+from pathlib import Path
+
 import pytest
-from conftest import Repo, decision
+from conftest import Repo, decision, git
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
+
+from _lib import split_shell
 
 
 @pytest.mark.parametrize(
@@ -103,6 +110,53 @@ from conftest import Repo, decision
         "cp /tmp/rules .ruff.toml",
         "echo '{}' > pyrightconfig.json",
         "rm tests/ruff.toml",
+        # The second round: a cd after then, do, command or a case pattern, or inside $(...) or backquotes
+        "if true; then cd .claude/hooks; rm policy.toml; fi",
+        "for f in a; do cd .claude; rm settings.json; done",
+        "command cd .claude && rm settings.json",
+        "case x in x) cd .claude; rm settings.json;; esac",
+        'echo "$(cd .claude && rm settings.json)"',
+        "x=$(cd docs; rm -rf blueprint)",
+        "echo `cd .claude; rm settings.json`",
+        # ... eval, and sed's -i in a group of options or spelled out, on pyproject.toml, which the sandbox lets write
+        'eval "echo x > pyproject.toml"',
+        "sed -Ei 's/a/b/' pyproject.toml",
+        "sed --in-place 's/a/b/' pyproject.toml",
+        # ... and pushes of every branch
+        "git push --branches origin",
+        "git push origin 'refs/heads/*:refs/heads/*'",
+        # Before the third round: a cd after an assignment or time's -p, eval's cd, CDPATH, and $PWD or ~+ after a cd
+        "X=1 cd .claude; rm settings.json",
+        "time -p cd .claude; rm settings.json",
+        "eval cd .claude; rm settings.json",
+        'eval "cd .claude"; rm settings.json',
+        "CDPATH=.claude cd hooks; rm policy.toml",
+        'cd .claude && rm "$PWD/settings.json"',
+        "cd .claude && rm ~+/settings.json",
+        'cd .claude; cd ..; rm "$OLDPWD/settings.json"',
+        # ... a variable the command sets, in a for loop, from a command or read, and ${...} with an operator
+        'f=.claude/settings.json; rm "$f"',
+        'd=.claude; rm "$d/settings.json"',
+        'export d=.claude; rm -rf "${d}"',
+        'for f in .claude/settings.json; do rm "$f"; done',
+        'f=.claude/settings.json; bash -c "rm $f"',
+        'eval "f=.claude/settings.json"; rm "$f"',
+        'f=$(git ls-files .claude | head -1); rm "$f"',
+        'read f < list; rm "$f"',
+        'declare -n r=f; f=.claude/settings.json; rm "$r"',
+        'a=(.claude/settings.json); rm "$a"',
+        'rm "${X:-.claude}/settings.json"',
+        'set -- .claude/settings.json; rm "$1"',
+        "sed -i 's/a/b/' $(git ls-files '*.py')",
+        'rm "$(echo .claude/settings.json)"',
+        "y=$(rm -rf docs)",
+        # ... xargs and find's -delete, which take their paths from elsewhere, and a folder that holds protected files
+        "echo .claude/settings.json | xargs rm",
+        "find .claude -name settings.json -delete",
+        "find . -name settings.json -exec rm {} +",
+        "rm -rf docs",
+        "mv docs /tmp/docs-old",
+        "cp /tmp/CLAUDE.md .",
     ],
 )
 def test_refused(repo: Repo, command: str) -> None:
@@ -149,6 +203,25 @@ def test_refused(repo: Repo, command: str) -> None:
         "cd build && rm -rf out",
         "cd /tmp && rm -rf scratch",
         "cd docs && cat blueprint/README.md",
+        # The word cd that is no command, sed that only prints, and a substitution that only reads
+        "echo cd .claude && rm notes.txt",
+        "sed -n '1,5p' pyproject.toml",
+        'head="$(git rev-parse HEAD)"; echo "$head"',
+        # Variables with plain values, a mktemp folder, a for loop's words, and a pid in a path outside the project
+        'tmp=$(mktemp -d); echo hi > "$tmp/x"; rm -rf "$tmp"',
+        'tmp="$(mktemp -d -t qa.XXXXXX)"; cp notes.txt "$tmp/"; rm -rf "$tmp"',
+        'for f in a.txt b.txt; do rm "$f"; done',
+        'd=build; rm -rf "$d"',
+        'rm -rf "$HOME/.cache/qa-template"',
+        "rm -f /var/tmp/x.$$",
+        'out=/tmp/check.log; just check > "$out" 2>&1; tail -5 "$out"',
+        # A search that names a folder holding protected files, and a write next to them
+        'grep -rn "rm -rf" docs | head',
+        "git log --grep=rm -- docs",
+        "cp /tmp/x.md docs/adr/0028-x.md",
+        "echo x > docs/progress/notes.md",
+        # A commit message in a heredoc inside $(...) is data, whatever commands it names
+        "git commit -m \"$(cat <<'EOF'\nfix(kit): refuse rm -rf docs and rm .claude/settings.json [P0-13]\nEOF\n)\"",
     ],
 )
 def test_allowed(repo: Repo, command: str) -> None:
@@ -193,11 +266,54 @@ def test_allowed(repo: Repo, command: str) -> None:
         ("security-reviewer", "rg --pre sh pattern .", False),
         ("security-reviewer", "find . -name '*.py' -fls /tmp/out", False),
         ("pattern-reviewer", "sort -o pkg/calc.py pkg/calc.py", False),
-        # A substitution that only reads is fine, and so is a search for a refused command's words
-        ("code-reviewer", "git diff $(git merge-base HEAD HEAD)", True),
-        ("code-reviewer", "diff <(git show HEAD:pkg/calc.py) pkg/calc.py", True),
+        # The second round: other spellings of a redirection or a writing option, read from the words a program gets
+        ("code-reviewer", "echo x 1> pkg/calc.py", False),
+        ("code-reviewer", "echo x 1>> pkg/calc.py", False),
+        ("code-reviewer", "echo x &> pkg/calc.py", False),
+        ("code-reviewer", 'git diff "--output=/tmp/out" HEAD', False),
+        ("code-reviewer", "git diff --outp=/tmp/out HEAD", False),
+        ("security-reviewer", 'find . -name x "-delete"', False),
+        ("pattern-reviewer", "sort --outp=/tmp/out pkg/calc.py", False),
+        # ... and no substitution at all: an apostrophe in a comment or a quoted ) hid a later one from the check
+        ("code-reviewer", "cat pkg/calc.py # it's here\n$(rm -rf pkg)", False),
+        ("code-reviewer", 'echo ")" $(rm -rf pkg)', False),
+        ("code-reviewer", "git diff $(git merge-base HEAD HEAD)", False),
+        ("code-reviewer", "diff <(git show HEAD:pkg/calc.py) pkg/calc.py", False),
+        # A search for a refused command's words is fine, and so is output thrown away or kept with 2>&1
         ("security-reviewer", "grep -rn 'rm -rf' .claude/hooks", True),
         ("code-reviewer", "git diff HEAD 2>&1 | head -50", True),
+        ("code-reviewer", "cat pkg/calc.py 2>/dev/null", True),
+        ("code-reviewer", "python3 .claude/hooks/checks.py records", True),
+        ("security-reviewer", "grep -rn -- --output .claude/hooks", True),
+        ("pattern-reviewer", "uniq -f 1 pkg/calc.py", True),
+        ("pattern-reviewer", "uniq -f 1 pkg/calc.py /tmp/out", False),
+        # Before the third round: a writing option in a group or with its value joined, shortened as getopt takes it,
+        # tree's -R, ripgrep's --hostname-bin and git grep's pager in any spelling
+        ("pattern-reviewer", "sort -o/tmp/out pkg/calc.py", False),
+        ("pattern-reviewer", "sort -ro /tmp/out pkg/calc.py", False),
+        ("pattern-reviewer", "sort --o=/tmp/out pkg/calc.py", False),
+        ("pattern-reviewer", "tree -ao /tmp/out", False),
+        ("pattern-reviewer", "tree -R -L 1 -H .", False),
+        ("security-reviewer", "file --co -m /tmp/magic", False),
+        ("security-reviewer", "rg --hostname-bin=/bin/sh foo", False),
+        ("security-reviewer", "git grep '-Osh -c \"touch /tmp/x\"' foo", False),
+        ("security-reviewer", "git grep -nOvim foo", False),
+        ("pattern-reviewer", "sort -rn pkg/calc.py", True),
+        ("pattern-reviewer", "sort -t: -k2,2 pkg/calc.py", True),
+        ("pattern-reviewer", "tree -L 2 -I __pycache__", True),
+        ("security-reviewer", "git grep -n foo", True),
+        ("pattern-reviewer", "uniq --skip-fields 1 pkg/calc.py", True),
+        # ... and pytest that does more than collect: options that write or load code, or no --collect-only of its own
+        ("code-reviewer", "uv run pytest --collect-only --junitxml=pkg/calc.py", False),
+        ("code-reviewer", "uv run pytest --collect-only -o cache_dir=pkg", False),
+        ("code-reviewer", "uv run pytest --collect-only -qo cache_dir=pkg", False),
+        ("code-reviewer", "uv run pytest --collect-only --debug", False),
+        ("code-reviewer", "uv run pytest --collect-only -p xdist", False),
+        ("code-reviewer", "uv run pytest --collect-only @args.txt", False),
+        ("code-reviewer", "uv run pytest --deselect=--collect-only tests", False),
+        ("code-reviewer", "uv run pytest --collect-only -q tests", True),
+        ("code-reviewer", "uv run pytest -p no:cacheprovider --co -q", True),
+        ("code-reviewer", 'uv run pytest -k "not slow" --collect-only -q tests/test_calc.py::test_add', True),
     ],
 )
 def test_read_only_agents(repo: Repo, agent: str, command: str, allowed: bool) -> None:
@@ -213,6 +329,28 @@ def test_the_deny_rules_hold_for_read_only_agents_too(repo: Repo) -> None:
     assert decision(repo.bash("git status", "code-reviewer")) is None
     for command in ("git push --force origin feature", "git -C . push origin main", "git reset --hard"):
         assert decision(repo.bash(command, "code-reviewer")) == "deny", command
+
+
+def test_a_folder_that_holds_a_protected_file_is_protected(repo: Repo) -> None:
+    """A package's folder holds its pyproject.toml, so removing the folder removes that file too; a folder without
+    one, or a reading command, is fine."""
+    repo.write("packages/qakit/pyproject.toml", "[project]\nname = 'qakit'\n")
+    repo.write("packages/qakit/src/qakit/__init__.py", "")
+    repo.write("packages/notes/README.md", "notes\n")
+    git(repo.root, "add", "-A")
+    git(repo.root, "commit", "-qm", "packages")
+    assert decision(repo.bash("rm -rf packages/qakit")) == "deny"
+    assert decision(repo.bash("cd packages && rm -rf qakit")) == "deny"
+    assert decision(repo.bash("rm -rf packages/qakit/src")) is None
+    assert decision(repo.bash("rm -rf packages/notes")) is None
+    assert decision(repo.bash("grep -rn rm packages")) is None
+
+
+def test_a_write_the_guard_cant_place_says_so(repo: Repo) -> None:
+    out = repo.bash('f=$(git ls-files | head -1); rm "$f"')
+    assert decision(out) == "deny"
+    assert "can't tell where this write goes" in out["hookSpecificOutput"]["permissionDecisionReason"]
+    assert decision(repo.bash('f=$(git ls-files | head -1); cat "$f"')) is None
 
 
 def test_a_cd_the_guard_cant_follow_says_so(repo: Repo) -> None:
@@ -237,3 +375,19 @@ def test_a_refused_command_inside_quotes_says_why(repo: Repo) -> None:
     assert "search pattern" in out["hookSpecificOutput"]["permissionDecisionReason"]
     plain = repo.bash("git push origin main")
     assert "search pattern" not in plain["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+@pytest.mark.parametrize(
+    ("command", "heads"),
+    [
+        ("x=$(cd docs; rm -rf blueprint); ls", ["x=$(cd docs; rm -rf blueprint)", "ls"]),
+        ("echo `cd x; rm y`; ls", ["echo `cd x; rm y`", "ls"]),
+        ("x=$(cat <<EOF\nhi; there\nEOF\n); echo done", ["x=$(cat <<EOF\nhi; there\nEOF\n)", "echo done"]),
+        ("echo $((1 + 2)); ls", ["echo $((1 + 2))", "ls"]),
+        ("a && b || c | d", ["a", "b", "c", "d"]),
+    ],
+)
+def test_a_substitution_stays_whole_in_the_command_around_it(command: str, heads: list[str]) -> None:
+    """The second round of the phase 0 gate: split_shell cut `$(cd docs; rm -rf blueprint)` at its `;`, so the
+    guard never saw the rm run in docs/."""
+    assert [head for head, _body, _sep in split_shell(command)[0]] == heads

@@ -17,6 +17,10 @@ import fnmatch
 import itertools
 import os
 import re
+import shlex
+import tempfile
+from collections.abc import Iterable
+from functools import cache
 from pathlib import Path
 from typing import Any
 
@@ -31,6 +35,7 @@ from _lib import (
     branch,
     commit_flag_problems,
     decide,
+    git,
     git_calls,
     join_continuations,
     policy,
@@ -39,6 +44,7 @@ from _lib import (
     sets_a_hook,
     shell_words,
     split_shell,
+    substitution_spans,
     substitutions,
     words,
 )
@@ -129,8 +135,11 @@ def secret_file(command: str, depth: int = 0) -> str | None:
 
 
 def inner_shell_code(head: str, body: str) -> list[str]:
-    """The code a shell segment runs: its `-c` string or the heredoc it reads."""
+    """The code a shell segment runs: its `-c` string or the heredoc it reads, or the words `eval` joins and runs
+    (the phase 0 gate's second round found that `eval` could write pyproject.toml)."""
     argv = words(head)
+    if "eval" in argv:
+        return [" ".join(argv[argv.index("eval") + 1 :])]
     for k, word in enumerate(argv):
         if SHELL.match(word):
             rest = argv[k + 1 :]
@@ -141,9 +150,10 @@ def inner_shell_code(head: str, body: str) -> list[str]:
     return []
 
 
-def protected_target(target: str) -> bool:
+def protected_target(target: str, holds: bool = True) -> bool:
     """A file a redirect would write that is protected: inside a protected folder, or a file with a
-    protected name anywhere in the repository, such as a pytest.ini next to some tests (ADR 0024)."""
+    protected name anywhere in the repository, such as a pytest.ini next to some tests (ADR 0024).
+    With holds, also a folder that holds one."""
     path = rel(os.path.expandvars(os.path.expanduser(target)))
     if Path(path).is_absolute():
         return False  # outside the repository, such as a scratch file in the temp folder
@@ -151,17 +161,64 @@ def protected_target(target: str) -> bool:
     return any(
         path == p.rstrip("/") or path.startswith(p) or ("/" not in p and name == p)
         for p in policy()["bash"]["protected"]
-    )
+    ) or (holds and holds_protected(path))
+
+
+def holds_protected(path: str) -> bool:
+    """Whether a folder holds a protected file or folder, so that removing or moving it, or copying into it, may change
+    one: docs holds docs/blueprint/, and a package's folder its pyproject.toml. The third round of the phase 0 gate
+    found that `rm -rf docs` got through."""
+    entries = policy()["bash"]["protected"]
+    folder = path.rstrip("/")
+    if folder in ("", ".") or any(entry.startswith(folder + "/") for entry in entries):
+        return True
+    names = {entry for entry in entries if "/" not in entry}
+    return Path(ROOT, folder).is_dir() and any(tracked.rsplit("/", 1)[-1] in names for tracked in tracked_in(folder))
+
+
+@cache
+def tracked_in(folder: str) -> list[str]:
+    return git("ls-files", "-z", "--", folder).split("\0")
 
 
 HERE: frozenset[str] = frozenset({""})  # the project folder, where every command starts
+# Words that may come before a command and leave it the same command: `then cd x` still changes the folder
+LEADING_WORDS = frozenset(
+    (
+        "",
+        "!",
+        "if",
+        "then",
+        "else",
+        "elif",
+        "while",
+        "until",
+        "do",
+        "time",
+        "command",
+        "builtin",
+        "exec",
+        "nohup",
+        "eval",
+    )
+)
+# A word that sets a variable, as `X=1` or `X+=1` does, also an array element's
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=")
+# What sends cd somewhere its words don't say: CDPATH, or an alias that holds a cd
+UNFOLLOWED_CD = re.compile(r"\bCDPATH\b|\bexpand_aliases\b|\balias\b.*\b(cd|pushd|popd)\b", re.S)
+PWD = re.compile(r"\$\{PWD\}|\$PWD(?![A-Za-z0-9_])")
 GLOB = re.compile(r"[*?[]")
 # git subcommands that write the files their paths name
 GIT_WRITES_PATHS = frozenset(("checkout", "restore", "rm", "mv"))
 
 
 def resolve(folder: str, path: str) -> str:
-    """A path as the project sees it: relative to the project inside it, absolute outside it."""
+    """A path as the project sees it: relative to the project inside it, absolute outside it. $PWD and ~+ stand for
+    the folder the command runs in, wherever a cd took it."""
+    here = os.path.join(ROOT, folder)
+    path = PWD.sub(lambda _match: here, path)
+    if path == "~+" or path.startswith("~+/"):
+        path = here + path[2:]
     expanded = os.path.expandvars(os.path.expanduser(path))
     return rel(os.path.normpath(os.path.join(ROOT, folder, expanded)))
 
@@ -172,16 +229,24 @@ def folders(parsed: list[Segment], start: frozenset[str] | None = HERE) -> list[
 
     The phase 0 gate found that a `cd` into a protected folder wasn't followed, so `cd .claude/hooks && rm
     policy.toml` got through. A folder stays possible after a cd, as a subshell, a group or popd may come back to it.
+    CDPATH, an alias or eval's code may send a cd anywhere, so after one the guard can't tell either.
     """
     current, found = start, []
     for head, _body, _sep in parsed:
         found.append(current)
-        said = [w for w in words(head) if w not in ("(", "{", "!")]
-        if said:
-            said[0] = said[0].lstrip("({")
-        if current is None or not said or said[0] not in ("cd", "pushd"):
+        if current is None:
             continue
-        targets = [w for w in said[1:] if w == "-" or not w.startswith("-")]
+        said = [w.lstrip("({") for w in words(head)]
+        if UNFOLLOWED_CD.search(head) or any(
+            word == "eval" and starts_a_command(said, k) and re.search(r"\b(cd|pushd|popd)\b", " ".join(said[k + 1 :]))
+            for k, word in enumerate(said)
+        ):
+            current = None
+            continue
+        at = next((k for k, word in enumerate(said) if word in ("cd", "pushd") and starts_a_command(said, k)), None)
+        if at is None:
+            continue
+        targets = [w for w in said[at + 1 :] if w == "-" or not w.startswith("-")]
         target = targets[0] if targets else "~"
         expanded = os.path.expandvars(os.path.expanduser(target))
         if target == "-" or re.search(r"[$`]", expanded):
@@ -191,11 +256,25 @@ def folders(parsed: list[Segment], start: frozenset[str] | None = HERE) -> list[
     return found
 
 
-def names_protected(word: str, places: frozenset[str] | None) -> bool:
+def starts_a_command(said: list[str], k: int) -> bool:
+    """Whether the word at k is a command's name: the first word, or one after a keyword such as `then` or `do`, after
+    `command`, `builtin`, `time` or `eval`, or after a case pattern such as `x)`, with any assignments such as `X=1`
+    and options such as time's `-p` between. The second round of the phase 0 gate found that a cd after a keyword
+    wasn't followed, and the third that one after `X=1` or `time -p` wasn't either."""
+    j = k - 1
+    while j >= 0 and (ASSIGNMENT.match(said[j]) or (said[j].startswith("-") and said[j] != "-")):
+        j -= 1
+    return j < 0 or said[j] in LEADING_WORDS or re.fullmatch(r"[^$`]*\)", said[j]) is not None
+
+
+def names_protected(
+    word: str, places: frozenset[str] | None, known: Variables | None = None, holds: bool = True
+) -> bool:
     """Whether a path in a command may stand for a protected file or folder, from any folder the command may run in,
     also as a shell pattern such as `.gith*`, and also a value after `=`, such as dd's `of=`. A relative path from a
-    folder the guard can't tell may stand for anything."""
-    candidates = {word, word.rsplit("=", 1)[-1]} - {""}
+    folder the guard can't tell may stand for anything. The values the command gives its own variables are put in,
+    each one in turn."""
+    candidates = {c for spelled in spellings(word, known or {}) for c in (spelled, spelled.rsplit("=", 1)[-1])} - {""}
     if places is None:
         return any(not os.path.isabs(os.path.expanduser(c)) for c in candidates)
     for candidate in candidates:
@@ -203,9 +282,131 @@ def names_protected(word: str, places: frozenset[str] | None) -> bool:
             path = resolve(folder, candidate)
             if Path(path).is_absolute():
                 continue
-            if protected_target(path) or (GLOB.search(path) and pattern_reaches_protected(path)):
+            if protected_target(path, holds) or (GLOB.search(path) and pattern_reaches_protected(path)):
                 return True
     return False
+
+
+Variables = dict[str, frozenset[str] | None]
+NAMED = r"[A-Za-z_][A-Za-z0-9_]*"
+AT_WORD = r"(?<![^\s;&|({`\"'])"  # where a word begins, also inside quotes, as eval's code may be
+SETS = re.compile(AT_WORD + rf"({NAMED})(\[[^]]*\])?(\+?)=")
+LOOPS = re.compile(AT_WORD + rf"(?:for|select)\s+({NAMED})\b(?:\s+in\b([^;&|\n]*))?")
+READS = re.compile(AT_WORD + r"(?:read|mapfile|readarray|getopts|printf\s+-v)\b([^;&|\n]*)")
+NAMEREF = re.compile(AT_WORD + r"(?:declare|typeset|local)\s+(?:-\w+\s+)*-\w*n")
+MKTEMP = re.compile(r"([\"']?)\$\(\s*mktemp\b([^()$`;&|<>]*)\)\1(?=[\s;&|)]|$)")
+TEMP_FOLDER = str(Path(tempfile.gettempdir(), "mktemp.XXXXXXXXXX"))  # stands for any path mktemp makes there
+VARIABLE = re.compile(rf"\$\{{?({NAMED})")
+# What a path may go through that the guard can't tell: a $(...), backquote or <(...), $OLDPWD or ~-, a positional
+# parameter such as $1 or "$@", or ${...} with an operator, as ${x:-.claude} has
+UNKNOWN = re.compile(rf"\$\(|`|[<>]\(|\$\{{?OLDPWD\b|(?:^|=)~-(?:/|$)|\$\{{?[0-9@*#!?$-]|\$\{{(?!{NAMED}\}})")
+UNKNOWN_VALUE = (
+    "The guard can't tell where this write goes: a path made by $(...), $1, $OLDPWD, ${...} with an operator, or a "
+    "variable set from a command, read or a loop over such words may stand for a protected file. Write with the "
+    "path itself, or set the variable to a plain path in the same command."
+)
+
+
+def variables(command: str) -> Variables:
+    """Every value each variable the command sets may hold, wherever in it the variable is set: a plain value, a path
+    mktemp makes in the temp folder, or the words of a for loop, and the environment's value if it has one; None
+    where the guard can't tell, as after read, `+=`, a nameref, an array or a $(...). The third round of the phase 0
+    gate found that `f=.claude/settings.json; rm "$f"` got through."""
+    found: dict[str, set[str] | None] = {}
+
+    def add(name: str, values: Iterable[str] | None) -> None:
+        if name not in found:
+            found[name] = {os.environ[name]} if name in os.environ else set()
+        current = found[name]
+        found[name] = None if values is None or current is None else current | set(values)
+
+    for match in SETS.finditer(command):
+        add(match.group(1), None if match.group(2) or match.group(3) else assigned_value(command[match.end() :]))
+    for match in LOOPS.finditer(command):
+        add(match.group(1), None if match.group(2) is None else plain_words(match.group(2)))
+    for match in READS.finditer(command):
+        for name in re.findall(rf"(?<!\S)({NAMED})\b", match.group(1)):
+            add(name, None)
+    if NAMEREF.search(command):
+        return dict.fromkeys(found)
+    return {name: None if values is None else frozenset(values) for name, values in found.items()}
+
+
+def assigned_value(rest: str) -> list[str] | None:
+    """The value an assignment gives, from the text after its `=`: plain text, environment variables put in, or a
+    path mktemp makes in the temp folder; None for anything else."""
+    if not rest or rest[0] in " \t\n;&|)":
+        return [""]
+    if rest[0] == "(":
+        return None  # an array
+    if temp := MKTEMP.match(rest):
+        return [TEMP_FOLDER] if makes_temp(temp.group(2).split()) else None
+    try:
+        lexer = shlex.shlex(rest, posix=True, punctuation_chars=";&|()<>")
+        lexer.whitespace_split = True
+        value = next(iter(lexer), "")
+    except ValueError:
+        return None
+    value = os.path.expandvars(value)
+    return None if re.search(r"[$`]", value) else [value]
+
+
+def plain_words(text: str) -> list[str] | None:
+    """The words of a for loop's list, if none holds a $ or backquote."""
+    said = words(text)
+    return None if any(re.search(r"[$`]", word) for word in said) else said
+
+
+def makes_temp(args: list[str]) -> bool:
+    """Whether mktemp with these arguments makes its file or folder in the temp folder: no template, or one without a
+    folder after -t or --tmpdir, and no -p naming a folder."""
+    flags = [arg for arg in args if arg.startswith("-")]
+    names = [arg for arg in args if not arg.startswith("-")]
+    known = ("--directory", "--quiet", "--dry-run", "--tmpdir")
+    if not all(re.fullmatch(r"-[dqut]+", flag) or flag in known for flag in flags):
+        return False
+    in_temp = any(flag == "--tmpdir" or (not flag.startswith("--") and "t" in flag) for flag in flags)
+    return not names or (len(names) == 1 and "/" not in names[0] and in_temp)
+
+
+def spellings(word: str, known: Variables) -> list[str]:
+    """The word with the values the command gives its own variables put in, one spelling for each combination."""
+    found = [word]
+    for name in dict.fromkeys(VARIABLE.findall(word)):
+        values = known.get(name)
+        if not values:
+            continue
+        pattern = re.compile(rf"\$\{{{name}\}}|\${name}(?![A-Za-z0-9_])")
+        found = [pattern.sub(lambda _match, v=value: v, spelled) for spelled in found for value in sorted(values)]
+    return found
+
+
+SPELLINGS = 256  # more combinations of the command's own variables in one path than the guard tries
+
+
+def unknown_value(word: str, known: Variables) -> bool:
+    """Whether a path goes through a value the guard can't tell, unless the text before it already lies outside the
+    project, as /tmp/x.$$ does; also one with more combinations of values than the guard tries."""
+    combinations = 1
+    for name in dict.fromkeys(VARIABLE.findall(word)):
+        combinations *= len(known.get(name) or ()) or 1
+    if combinations > SPELLINGS:
+        return True
+    starts = [match.start() for match in UNKNOWN.finditer(word)]
+    starts += [
+        match.start() for match in VARIABLE.finditer(word) if match.group(1) in known and known[match.group(1)] is None
+    ]
+    return bool(starts) and not outside(word[: min(starts)])
+
+
+def outside(prefix: str) -> bool:
+    """Whether every path that begins with this text lies outside the project: it names a folder, such as /tmp/, that
+    neither holds the project nor lies in it."""
+    expanded = os.path.expandvars(os.path.expanduser(prefix))
+    if not os.path.isabs(expanded) or "$" in expanded:
+        return False
+    folder = Path(os.path.normpath(os.path.dirname(expanded)))
+    return folder != ROOT and ROOT not in folder.parents and folder not in ROOT.parents
 
 
 def pattern_reaches_protected(pattern: str) -> bool:
@@ -251,9 +452,9 @@ def chdir(places: frozenset[str] | None, dirs: tuple[str, ...]) -> frozenset[str
 
 
 PROTECTED_WRITE = (
-    "Shell commands may not change guardrail or task files (policy.toml [bash] protected), including through code "
-    "run by python, a shell or another interpreter, or after a cd. Use Edit or Write, so the change is checked and a "
-    "person approves it."
+    "Shell commands may not change guardrail or task files (policy.toml [bash] protected), or a folder that holds "
+    "them, such as docs, including through code run by python, a shell or another interpreter, or after a cd. Use "
+    "Edit or Write, so the change is checked and a person approves it."
 )
 LOST_FOLDER = (
     "After a cd or pushd the guard can't follow, such as `cd -` or `cd \"$(...)\"`, it can't tell what a write "
@@ -261,30 +462,106 @@ LOST_FOLDER = (
 )
 
 
-def protected_write(command: str, depth: int = 0, start: frozenset[str] | None = HERE) -> str | None:
+XARGS = re.compile(r"(?<![^\s;&|({`])xargs\b(.*)", re.S)
+# Programs that only read the paths they get, so a folder that holds protected files is no write target for them,
+# though their words, as in `grep -rn "rm -rf" docs`, match a write command's pattern
+READERS = frozenset(
+    (
+        "grep",
+        "egrep",
+        "fgrep",
+        "rg",
+        "ls",
+        "cat",
+        "head",
+        "tail",
+        "wc",
+        "diff",
+        "file",
+        "stat",
+        "tree",
+        "echo",
+        "printf",
+        "jq",
+        "git",
+    )
+)
+
+
+def hollow(text: str) -> str:
+    """The text with the code inside each substitution taken out, so `$(...)` stays as `$()`. protected_write judges
+    that code on its own, where a heredoc in it is data, as a commit message in `$(cat <<'EOF' ...)` is."""
+    for start, end in reversed(substitution_spans(text)):
+        text = text[:start] + text[end:]
+    return text
+
+
+def command_word(said: list[str]) -> str:
+    """The name of the program a command runs, after keywords such as `then` and assignments such as `X=1`."""
+    for word in said:
+        bare = word.lstrip("({")
+        if bare in LEADING_WORDS or ASSIGNMENT.match(bare):
+            continue
+        return bare.rsplit("/", 1)[-1]
+    return ""
+
+
+XARGS_WRITES = "xargs hands a write command paths the guard can't see. Name the paths in the command instead."
+
+
+def protected_write(
+    command: str, depth: int = 0, start: frozenset[str] | None = HERE, known: Variables | None = None
+) -> str | None:
     """Why the command may change a protected path, or None: by a redirection, a write command such as rm or cp,
-    git's checkout, restore, rm or mv, or interpreter code, each judged from the folders it may run in."""
+    git's checkout, restore, rm or mv, or interpreter code, each judged from the folders it may run in, with the
+    values the command gives its own variables put in."""
     rules = policy()["bash"]
     protected = rules["protected"]
     parsed = split_shell(command)[0]
     places = folders(parsed, start)
+    known = variables(command) if known is None else known
     why = LOST_FOLDER if None in places else PROTECTED_WRITE
+
+    def judged(paths: Iterable[str], where: frozenset[str] | None, lost: str = why, holds: bool = True) -> str | None:
+        for path in paths:
+            if unknown_value(path, known):
+                return UNKNOWN_VALUE
+            if names_protected(path, where, known, holds):
+                return lost
+        return None
+
     for (head, _body, _sep), where in zip(parsed, places, strict=True):
-        if any(names_protected(target, where) for target in redirect_targets(head)):
-            return why
-        flat = head.replace("\n", " ")
-        if any(re.search(rx, flat) for rx in rules["write_commands"]) and any(entry in head for entry in protected):
+        if depth < NESTING:  # a $(...) runs its own commands, from this folder, and its cd moves only them
+            for code in substitutions(head):
+                if found := protected_write(code, depth + 1, where, known):
+                    return found
+        outer = hollow(head)  # what runs here, without the substitutions just judged
+        if found := judged(redirect_targets(outer), where):
+            return found
+        flat = outer.replace("\n", " ")
+        if any(re.search(rx, flat) for rx in rules["write_commands"]) and any(entry in outer for entry in protected):
             return PROTECTED_WRITE
-        for seg in segments(head):  # the strict split; a heredoc body is data, not a command
-            if any(re.search(rx, seg) for rx in rules["write_commands"]) and any(
-                names_protected(word, where) for word in words(seg)[1:]
+        for seg in segments(outer):  # the strict split; a heredoc body is data, not a command
+            fed = XARGS.search(seg)
+            if fed and any(re.search(rx, " " + fed.group(1)) for rx in rules["write_commands"]):
+                return XARGS_WRITES
+            said = words(seg)
+            holds = command_word(said) not in READERS
+            if any(re.search(rx, seg) for rx in rules["write_commands"]) and (
+                found := judged(said[1:], where, why, holds)
             ):
-                return why
-        for call in git_calls(head):
+                return found
+        for call in git_calls(outer):
             if call.sub in GIT_WRITES_PATHS:
                 moved = chdir(where, call.chdir)
-                if any(names_protected(arg, moved) for arg in argv(call.args) if not arg.startswith("-")):
-                    return LOST_FOLDER if moved is None else PROTECTED_WRITE
+                said = argv(call.args)
+                paths = [arg for arg in said if not arg.startswith("-")]
+                # `git restore --staged .` changes only the index, so the folders that hold protected files are fine
+                index_only = (
+                    call.sub == "restore" and {"--staged", "-S"} & set(said) and not {"--worktree", "-W"} & set(said)
+                )
+                if found := judged(paths, moved, LOST_FOLDER if moved is None else PROTECTED_WRITE, not index_only):
+                    return found
     k = 0
     for group in pipelines(parsed):
         text = "\n".join(head + "\n" + body for head, body, _ in group)
@@ -293,7 +570,7 @@ def protected_write(command: str, depth: int = 0, start: frozenset[str] | None =
             inner = inner_shell_code(head, body)
             if inner and depth < NESTING:
                 for code in inner:
-                    if found := protected_write(code, depth + 1, where):
+                    if found := protected_write(code, depth + 1, where, known):
                         return found
             elif runs_code(head, body, j > 0) and code_reaches_protected(text, where):
                 return why
@@ -332,7 +609,10 @@ def alone(command: str) -> bool:
 FORCE_PUSH = "No force push."
 TO_MAIN = "Never push to main: push a task branch and let a person merge the pull request."
 ON_MAIN = "You are on main. Push a task branch, and let a person merge the pull request."
-EVERY_BRANCH = "Push one task branch by name: --all, --mirror and a bare `:` push main too."
+EVERY_BRANCH = (
+    "Push one task branch by name: --all, --branches, --mirror, a pattern such as refs/heads/* and a bare `:` push "
+    "main too."
+)
 DELETES = "Don't delete a branch on the remote; ask the person if it's really needed."
 THROWS_AWAY = "That command throws work away. Ask the person to run it if it's really needed."
 DISCARDS_ALL = "Don't discard every change at once; ask the person."
@@ -390,7 +670,7 @@ def push_problem(args: list[str]) -> str | None:
             break
         if arg.startswith("--force") or abbreviates(arg, ("--force",), 5):
             return FORCE_PUSH
-        if abbreviates(arg, ("--all", "--mirror"), 4):
+        if abbreviates(arg, ("--all", "--branches", "--mirror"), 4):
             return EVERY_BRANCH
         if abbreviates(arg, ("--delete",), 4) or abbreviates(arg, ("--prune",), 5):
             return DELETES
@@ -402,6 +682,8 @@ def push_problem(args: list[str]) -> str | None:
     for spec in positionals(args, ("--push-option", "--repo", "--receive-pack", "--exec"), "o"):
         if spec.startswith("+"):
             return FORCE_PUSH
+        if "*" in spec:
+            return EVERY_BRANCH
         source, colon, target = spec.partition(":")
         if colon and not source:
             return DELETES if target else EVERY_BRANCH
@@ -451,9 +733,6 @@ def git_problem(command: str, depth: int = 0) -> str | None:
                     return problem
             if runs_code(head, body, k > 0) and COMMIT_IN_CODE.search(text):
                 return COMMIT_PLAINLY
-            said = words(head)
-            if said[:1] == ["eval"] and depth < NESTING and (problem := git_problem(" ".join(said[1:]), depth + 1)):
-                return problem  # eval joins its words and runs them as a command
             if runs_code(head, body, k > 0) and HOOK_IN_CODE.search(text):
                 return HOOK_SETTINGS
             for call in git_calls(head):
@@ -524,6 +803,135 @@ def readonly_refusal(command: str, allowed: list[str], forbid: str, depth: int =
     return None
 
 
+# A read-only agent's command may hold no substitution at all: the phase 0 gate's second round found that an
+# apostrophe in a comment, or a quoted `)`, hid a later $(...) from the check of its code.
+SUBSTITUTION = re.compile(r"\$\(|`|[<>]\(")
+FIND_WRITES = frozenset(("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"))
+
+
+def writes_from_words(command: str) -> str | None:
+    """What in a read-only agent's command writes a file or runs another program, read from the words the program
+    gets, so quotes, `1>` or a shortened option hide nothing: a substitution, a redirection other than to /dev/null,
+    and the options that write. The second round of the phase 0 gate got `1>`, `&>`, a quoted --output or -delete
+    and `sort --outp=` past the pattern in policy.toml."""
+    if SUBSTITUTION.search(command):
+        return "a $(...), backquote or <(...), which runs a command of its own"
+    for target in redirect_targets(command):
+        if target != "/dev/null":
+            return f"the redirection to {target}"
+    for head, _body, _sep in split_shell(command)[0]:
+        said = argv(shell_words(head))
+        name, args = (said[0].rsplit("/", 1)[-1], said[1:]) if said else ("", [])
+        if name == "uv":
+            if args[:2] != ["run", "pytest"]:
+                return "uv doing more than `uv run pytest`"
+            if problem := pytest_problem(args[2:]):
+                return problem
+            continue
+        for arg in args:
+            if problem := writing_option(name, args, arg):
+                return problem
+        counted = ("--skip-fields", "--skip-chars", "--check-chars")
+        if name == "uniq" and len(positionals(args, counted, "fsw")) > 1:  # -f, -s and -w take a number
+            return "uniq with an output file"
+    return None
+
+
+def writing_option(name: str, args: list[str], arg: str) -> str | None:
+    """An option of an allowed command that writes a file or runs another program, also shortened as getopt and git
+    allow, inside a group of short options such as `-ao`, or with its value joined, as `-o/tmp/out`."""
+    group = re.match(r"-([a-zA-Z0-9]*)", arg)
+    letters = group.group(1) if group and not arg.startswith("--") else ""
+    found = None
+    if name == "find" and arg in FIND_WRITES:
+        found = arg
+    elif name == "git" and (arg.startswith("--output") or abbreviates(arg, ("--output",), 4)):
+        found = arg  # git diff, log and show
+    elif name == "git" and "grep" in args and ("O" in letters or abbreviates(arg, ("--open-files-in-pager",), 4)):
+        found = arg  # opens the files in a pager program, which may be any command
+    elif (
+        (name == "sort" and ("o" in letters or abbreviates(arg, ("--output", "--compress-program"), 3)))
+        or (name == "tree" and ("o" in letters or "R" in letters or abbreviates(arg, ("--output",), 3)))
+        or (name == "file" and ("C" in letters or abbreviates(arg, ("--compile",), 4)))
+    ):
+        found = arg  # tree's -R writes 00Tree.html into each folder
+    elif name == "rg" and arg.partition("=")[0] in ("--pre", "--hostname-bin"):
+        found = arg  # runs a program
+    return f"`{found}`, which writes a file or runs another program" if found else None
+
+
+COLLECTS = frozenset(("--collect-only", "--co", "--collectonly"))
+# What a read-only agent's pytest may take besides paths and node ids: options that choose or show what is collected
+PYTEST_FLAGS = COLLECTS | frozenset(
+    (
+        "--quiet",
+        "--verbose",
+        "--no-header",
+        "--no-summary",
+        "--strict-markers",
+        "--strict-config",
+        "--exitfirst",
+        "--continue-on-collection-errors",
+        "--disable-warnings",
+        "--noconftest",
+        "--pyargs",
+        "--doctest-modules",
+        "--fixtures",
+        "--fixtures-per-test",
+        "--markers",
+        "--showlocals",
+    )
+)
+PYTEST_VALUES = frozenset(
+    (
+        "--tb",
+        "--ignore",
+        "--ignore-glob",
+        "--deselect",
+        "--rootdir",
+        "--import-mode",
+        "--color",
+        "--maxfail",
+        "--confcutdir",
+        "--doctest-glob",
+        "--verbosity",
+    )
+)
+
+
+def pytest_problem(args: list[str]) -> str | None:
+    """Why a read-only agent's `uv run pytest` may do more than collect: --collect-only must stand as a word of its
+    own, and every other option must only choose or show what is collected. --junitxml, -o, --basetemp, --debug, -p
+    and @file, among others, write files or load code, and `--deselect=--collect-only` runs the tests."""
+    collects, i = False, 0
+    while i < len(args):
+        arg = args[i]
+        i += 1
+        if arg == "--":
+            break  # paths from here on
+        if arg.startswith("@"):
+            return f"`{arg}`, which reads more options from a file"
+        if not arg.startswith("-") or arg == "-":
+            continue  # a path or node id
+        name, equals, _value = arg.partition("=")
+        if name in PYTEST_FLAGS and not equals:
+            collects = collects or name in COLLECTS
+        elif name in PYTEST_VALUES:
+            i += 0 if equals else 1
+        elif re.fullmatch(r"-[qvxls]+", arg):
+            continue
+        elif short := re.fullmatch(r"-([kmrWp])(.*)", arg, re.S):
+            letter, value = short.groups()
+            if not value:
+                value = args[i] if i < len(args) else ""
+                i += 1
+            if letter == "p" and not value.removeprefix("=").startswith("no:"):
+                return f"`-p {value}`, which loads a plugin"
+        else:
+            return f"`{arg}`, which collecting doesn't need"
+    return None if collects else "pytest without --collect-only as a word of its own, which runs the tests"
+
+
 def in_quotes(spans: list[tuple[int, int]], pos: int) -> bool:
     return any(start < pos <= end for start, end in spans)
 
@@ -549,6 +957,11 @@ def check(event: dict[str, Any]) -> tuple[str, str] | None:
             return "deny", (
                 f"{agent} only reads and runs its checks; `{seg[:80]}` is not on its list "
                 "in policy.toml [bash]. Report what you need instead of doing it."
+            )
+        if what := writes_from_words(command):
+            return "deny", (
+                f"{agent} only reads and runs its checks, and this command holds {what}. Report what you need "
+                "instead, or search for a fragment without it."
             )
     spans = split_shell(command)[1]
     text = commands_text(command)
