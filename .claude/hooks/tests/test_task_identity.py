@@ -11,6 +11,9 @@ on its pull request.
 from __future__ import annotations
 
 import json
+import os
+import subprocess
+import sys
 from typing import Any
 
 from conftest import PASS, TEST, Repo, decision, git
@@ -202,3 +205,23 @@ def test_the_gate_refuses_records_filed_under_another_task(ready: Repo) -> None:
 
     assert decision(out) == "deny"
     assert "The code-reviewer record for this diff was filed under P1-02, not P1-01" in _gate_reason(out)
+
+
+def test_without_the_hooks_the_gate_by_hand_passes_bookkeeping_on_a_task_branch(repo: Repo) -> None:
+    """An agent without Claude Code hooks has no active task, so the branch's task can't be compared with one: the
+    second round of the phase 0 gate found that the gate by hand then refused every commit on task/<id>."""
+    git(repo.root, "switch", "-q", "-c", "task/P1-01")
+    repo.write("docs/progress/LOG.md", "# Log\n- P1-01 add numbers\n")
+    git(repo.root, "add", "-A")
+
+    result = subprocess.run(
+        [sys.executable, str(repo.root / ".claude/hooks/commit_gate.py"), "--check", "docs(log): a line [P1-01]"],
+        cwd=repo.root,
+        capture_output=True,
+        text=True,
+        check=False,
+        env={**os.environ, "CLAUDE_PROJECT_DIR": str(repo.root)},
+    )
+
+    assert result.returncode == 0, result.stdout + result.stderr
+    assert "commit gate: pass" in result.stdout

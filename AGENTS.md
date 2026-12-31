@@ -52,8 +52,8 @@ plugins that delete cleanly.
   reviews in REVIEW.md find no blocker or major, and the commit gate accepts the commit.
 - Only the Claude Code hooks store what the commit gate reads (the approval, the red run, `just verify`'s result and
   the reviews), so for an agent without them the gate by hand, `python3 .claude/hooks/commit_gate.py --check
-  "<commit message>"`, passes only a commit without code. With code, run `just verify` and `just check`, then hand
-  the diff to a person, who reviews and commits it.
+  "<commit message>"`, passes only a commit that changes nothing outside docs/progress/. For any other change, run
+  `just verify` and `just check`, then hand the diff to a person, who reviews and commits it.
 - Commit messages: `<type>(<scope>): <summary> [<task id>]`, e.g. `feat(kernel): settings sources [P0-04]`.
 - `just check-fast`: format, lint and types on changed files. `just verify`: static checks and the task's tests.
   `just verify red`: new tests fail before the code exists.

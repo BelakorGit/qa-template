@@ -267,3 +267,13 @@ def test_the_tickets_of_a_skip_come_from_its_reason_or_the_helper_it_uses() -> N
     assert found["test_a"]["tickets"] == ["P0-12"]
     assert found["test_b"]["tickets"] == []
     assert found["<module>"]["tickets"] == ["P0-12"]
+
+
+def test_each_skip_keeps_its_own_tickets() -> None:
+    source = (
+        "import pytest\n\n\n@pytest.mark.skipif(True, reason='later (P1-01)')\n@pytest.mark.skip\n"
+        "def test_a():\n    assert True\n"
+    )
+    found = test_signature(source)["test_a"]
+    assert found["tickets"] == ["P1-01"]
+    assert found["skip_tickets"] == [[], ["P1-01"]]
