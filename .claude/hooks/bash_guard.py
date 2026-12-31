@@ -14,6 +14,7 @@ to a scratch file, isn't read as commands. git commands are read from the words 
 from __future__ import annotations
 
 import fnmatch
+import glob
 import itertools
 import os
 import re
@@ -274,7 +275,12 @@ def names_protected(
     also as a shell pattern such as `.gith*`, and also a value after `=`, such as dd's `of=`. A relative path from a
     folder the guard can't tell may stand for anything. The values the command gives its own variables are put in,
     each one in turn."""
-    candidates = {c for spelled in spellings(word, known or {}) for c in (spelled, spelled.rsplit("=", 1)[-1])} - {""}
+    candidates = {
+        c
+        for spelled in spellings(word, known or {})
+        for variant in braces(spelled)
+        for c in (variant, variant.rsplit("=", 1)[-1])
+    } - {""}
     if places is None:
         return any(not os.path.isabs(os.path.expanduser(c)) for c in candidates)
     for candidate in candidates:
@@ -282,7 +288,7 @@ def names_protected(
             path = resolve(folder, candidate)
             if Path(path).is_absolute():
                 continue
-            if protected_target(path, holds) or (GLOB.search(path) and pattern_reaches_protected(path)):
+            if protected_target(path, holds) or (GLOB.search(path) and pattern_reaches_protected(path, holds)):
                 return True
     return False
 
@@ -301,9 +307,9 @@ VARIABLE = re.compile(rf"\$\{{?({NAMED})")
 # parameter such as $1 or "$@", or ${...} with an operator, as ${x:-.claude} has
 UNKNOWN = re.compile(rf"\$\(|`|[<>]\(|\$\{{?OLDPWD\b|(?:^|=)~-(?:/|$)|\$\{{?[0-9@*#!?$-]|\$\{{(?!{NAMED}\}})")
 UNKNOWN_VALUE = (
-    "The guard can't tell where this write goes: a path made by $(...), $1, $OLDPWD, ${...} with an operator, or a "
-    "variable set from a command, read or a loop over such words may stand for a protected file. Write with the "
-    "path itself, or set the variable to a plain path in the same command."
+    "The guard can't tell where this write goes: a path made by $(...), $1, $OLDPWD, ${...} with an operator, braces "
+    "that make hundreds of words, or a variable set from a command, read or a loop over such words may stand for a "
+    "protected file. Write with the path itself, or set the variable to a plain path in the same command."
 )
 
 
@@ -390,7 +396,8 @@ def unknown_value(word: str, known: Variables) -> bool:
     combinations = 1
     for name in dict.fromkeys(VARIABLE.findall(word)):
         combinations *= len(known.get(name) or ()) or 1
-    if combinations > SPELLINGS:
+    has_braces = BRACE_LIST.search(word) or BRACE_RANGE.search(word)
+    if combinations > SPELLINGS or (has_braces and braces(word) == [word]):
         return True
     starts = [match.start() for match in UNKNOWN.finditer(word)]
     starts += [
@@ -409,18 +416,58 @@ def outside(prefix: str) -> bool:
     return folder != ROOT and ROOT not in folder.parents and folder not in ROOT.parents
 
 
-def pattern_reaches_protected(pattern: str) -> bool:
-    """Whether a shell pattern of a path may match a protected file or folder, or something inside one."""
+def pattern_reaches_protected(pattern: str, holds: bool = True) -> bool:
+    """Whether a shell pattern of a path may match a protected folder or a folder above one, whether it is there or not,
+    as `.gith*` and `d*` do, or matches a protected file or a folder that holds one where it is there. The shell puts
+    in only what it finds, so `rm -rf build/*` is fine when build/ holds no pyproject.toml (the phase 0 gate's second
+    round found that a bare `*` counted as every protected name)."""
     parts = pattern.split("/")
     for entry in policy()["bash"]["protected"]:
-        if "/" not in entry:  # a file of that name anywhere
-            if fnmatch.fnmatchcase(entry, parts[-1]):
-                return True
-            continue
         names = entry.rstrip("/").split("/")
-        if len(parts) >= len(names) and all(map(fnmatch.fnmatchcase, names, parts)):
+        if "/" in entry and all(map(fnmatch.fnmatchcase, names, parts)):
             return True
-    return False
+    return any(protected_target(rel(found), holds) for found in glob.glob(str(ROOT / pattern)))
+
+
+BRACE_LIST = re.compile(r"\{([^{}]*,[^{}]*)\}")
+BRACE_RANGE = re.compile(r"\{(-?\d+|[a-zA-Z])\.\.(-?\d+|[a-zA-Z])(?:\.\.(-?\d+))?\}")
+BRACES = 256  # more words from one word's braces than the guard tries
+
+
+def braces(word: str) -> list[str]:
+    """The words the shell's brace expansion makes of a word: `{docs,build}` makes docs and build, and `.cl{a..z}ude`
+    makes .claude among others. Past BRACES words the word stays as it is, and unknown_value refuses it. The third
+    round of the phase 0 gate found that `rm -rf {.claude,x}` got through."""
+    pending, found = [word], []
+    while pending:
+        current = pending.pop()
+        listed, ranged = BRACE_LIST.search(current), BRACE_RANGE.search(current)
+        match = min((m for m in (listed, ranged) if m), key=lambda m: m.start(), default=None)
+        if match is None:
+            found.append(current)
+            continue
+        head, tail = current[: match.start()], current[match.end() :]
+        if match is listed:
+            pending += [head + part + tail for part in match.group(1).split(",")]
+        else:
+            pending += [head + item + tail for item in brace_range(*match.groups())]
+        if len(pending) + len(found) > BRACES:
+            return [word]
+    return found
+
+
+def brace_range(first: str, last: str, step: str | None) -> list[str]:
+    """The items of `{a..e}` or `{1..9..2}`."""
+    by = abs(int(step)) if step and int(step) else 1
+    if first.lstrip("-").isdigit() and last.lstrip("-").isdigit():
+        lo, hi = int(first), int(last)
+        items = range(lo, hi + 1, by) if lo <= hi else range(lo, hi - 1, -by)
+        return [str(item) for item in items][: BRACES + 1]
+    if first.isalpha() and last.isalpha():
+        lo, hi = ord(first), ord(last)
+        items = range(lo, hi + 1, by) if lo <= hi else range(lo, hi - 1, -by)
+        return [chr(item) for item in items]
+    return [f"{{{first}..{last}}}"]
 
 
 def code_reaches_protected(text: str, places: frozenset[str] | None) -> bool:
@@ -463,8 +510,8 @@ LOST_FOLDER = (
 
 
 XARGS = re.compile(r"(?<![^\s;&|({`])xargs\b(.*)", re.S)
-# Programs that only read the paths they get, so a folder that holds protected files is no write target for them,
-# though their words, as in `grep -rn "rm -rf" docs`, match a write command's pattern
+# Programs that only read the paths they get, though their words, as in `grep -rn "rm -rf" docs`, match a write
+# command's pattern; a redirection of theirs is judged on its own
 READERS = frozenset(
     (
         "grep",
@@ -546,10 +593,9 @@ def protected_write(
             if fed and any(re.search(rx, " " + fed.group(1)) for rx in rules["write_commands"]):
                 return XARGS_WRITES
             said = words(seg)
-            holds = command_word(said) not in READERS
-            if any(re.search(rx, seg) for rx in rules["write_commands"]) and (
-                found := judged(said[1:], where, why, holds)
-            ):
+            if command_word(said) in READERS:
+                continue  # only reads what it names, though `grep -rn install docs/*` matches a write command
+            if any(re.search(rx, seg) for rx in rules["write_commands"]) and (found := judged(said[1:], where)):
                 return found
         for call in git_calls(outer):
             if call.sub in GIT_WRITES_PATHS:
@@ -687,8 +733,8 @@ def push_problem(args: list[str]) -> str | None:
         source, colon, target = spec.partition(":")
         if colon and not source:
             return DELETES if target else EVERY_BRANCH
-        if re.fullmatch(r"(refs/heads/)?(main|master)", target if colon else source):
-            return TO_MAIN
+        if re.fullmatch(r"(refs/)?(heads/)?(main|master)", target if colon else source):
+            return TO_MAIN  # also heads/main, which git takes for refs/heads/main
     return None
 
 
@@ -696,7 +742,9 @@ def discard_problem(call: GitCall) -> str | None:
     """reset --hard, clean without a dry run, stash drop or clear, a forced checkout or switch, and a checkout or a
     restore of the working tree's every file, read from git's own words."""
     args = argv(call.args)
-    letters = "".join(short_flags(a) for a in args if not a.startswith("--"))
+    # The short options that take a value, whose letters are no options: clean's -enotes excludes "notes"
+    values = {"clean": "e", "checkout": "bB", "switch": "cC", "restore": "s"}.get(call.sub, "")
+    letters = "".join(short_flags(a, values) for a in args if not a.startswith("--"))
     if call.sub == "reset" and any(abbreviates(a, ("--hard",), 3) for a in args):
         return THROWS_AWAY
     if call.sub == "clean" and not ("n" in letters or any(abbreviates(a, ("--dry-run",), 4) for a in args)):
