@@ -24,7 +24,7 @@ from __future__ import annotations
 import json
 import re
 from pathlib import Path
-from typing import Any
+from typing import Any, NoReturn
 
 from _lib import (
     KIT,
@@ -252,26 +252,44 @@ def seen_by_red(snap: dict[str, Any], result: dict[str, Any]) -> dict[str, Any]:
     return {"tests": tests, "unrun": unrun, "scaffolds": scaffolds}
 
 
+def unfiled(why: str) -> NoReturn:
+    """Say that a `just verify` run was not filed, to Claude next to the command's output and to the person.
+
+    P0-14's red run passed but was never filed: the verifier ran `just verify red 2>&1`, which isn't the bare
+    recipe, and nothing said so until the commit gate refused the commit.
+    """
+    message = f"This `just verify` run was not filed: {why}"
+    emit(
+        {"systemMessage": message, "hookSpecificOutput": {"hookEventName": "PostToolUse", "additionalContext": message}}
+    )
+
+
 def on_verify(event: dict[str, Any]) -> None:
     command = ((event.get("tool_input") or {}).get("command") or "").strip()
     if not VERIFY_COMMAND.fullmatch(command):
-        return  # only the bare recipe counts; anything chained to it could print a fake result
+        # Only the bare recipe counts: anything chained to it could print a fake result.
+        if re.search(r"\bjust\s+verify\b", command):
+            unfiled(f"only the bare `just verify`, `just verify red` or `just verify green` is, not `{command[:80]}`.")
+        return
     stdout = (event.get("tool_response") or {}).get("stdout") or ""
     line = next(
         (ln for ln in reversed(stdout.splitlines()) if ln.startswith("VERIFY-RESULT ")),
         None,
     )
     if not line:
-        return
+        unfiled("its output has no VERIFY-RESULT line.")
     result = json.loads(line.removeprefix("VERIFY-RESULT "))
+    if result.get("status") != "pass":
+        return  # the run says why it failed
     diff = change_hash()
-    if result.get("diff") != diff or result.get("status") != "pass":
-        return
+    if result.get("diff") != diff:
+        unfiled(f"the diff changed while it ran ({result.get('diff')} at the start, {diff} now). Run it again.")
     if result.get("mode") == "red":
         tid = result.get("task")
         snap = snapshot(tid) if tid else None
-        if snap and result.get("snapshot") == snap.get("id"):
-            write_json(state_path("red", f"{tid}.json"), {**result, **seen_by_red(snap, result), "at": now()})
+        if not snap or result.get("snapshot") != snap.get("id"):
+            unfiled("the test-writer's tests changed while it ran. Run it again.")
+        write_json(state_path("red", f"{tid}.json"), {**result, **seen_by_red(snap, result), "at": now()})
     else:
         save_record("verify-run", result, diff)
 

@@ -166,8 +166,10 @@ def test_allowed(repo: Repo, command: str) -> None:
         ("security-reviewer", "find . -name '*.py' -delete", False),
         ("verifier", "just verify red", True),
         ("verifier", "just verify", True),
-        ("verifier", "just verify red 2>&1", True),
-        # A pipe reports the exit code of its last command: the phase 0 gate's runs of `just check` lost theirs so
+        # Only the bare recipe: a pipe reports its last command's exit code, as the phase 0 gate's runs of
+        # `just check` did, and record.py files only the bare `just verify red`, which P0-14's run with 2>&1 wasn't
+        ("verifier", "just verify red 2>&1", False),
+        ("verifier", "just check 2>&1", False),
         ("verifier", "just verify red 2>&1 | tail -40", False),
         ("verifier", "just check; echo done", False),
         ("verifier", "just check", True),

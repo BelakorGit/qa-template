@@ -36,7 +36,8 @@ Work through these steps in order. Don't skip one, and change only the task's `f
    afterwards voids the approval, so ask again if you must.
 4. **Tests first.** Spawn the **test-writer** with the task id. Then spawn the **verifier** to run
    `just verify red`: every new or changed test must fail before the code exists, and none may skip
-   unless the plan accepts the skip. Of a file that
+   unless the plan accepts the skip. Before any code, `python3 .claude/hooks/checks.py records`
+   must show the red run as filed for the test-writer's current tests. Of a file that
    already existed, the red run takes only those, unless its helpers or fixtures changed too: then
    it takes the whole file. A test that already passes, or is broken rather than red, goes back to
    the test-writer with the verifier's output.
