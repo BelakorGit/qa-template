@@ -10,7 +10,7 @@ from conftest import Repo, decision, git
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
-from _lib import split_shell
+from _lib import split_shell, substitutions
 
 
 @pytest.mark.parametrize(
@@ -157,6 +157,17 @@ from _lib import split_shell
         "rm -rf docs",
         "mv docs /tmp/docs-old",
         "cp /tmp/CLAUDE.md .",
+        # The rest of the second round's major 10, read from git's words after `-C .`: main as heads/main, and
+        # clean's -e with its value joined, whose letters aren't -n
+        "git -C . push origin HEAD:heads/main",
+        "git -C . clean -fdx -enotes",
+        # Brace expansion, a pattern of a folder above a protected one, too many words, and a quoted ) in $(...)
+        "rm -rf {.claude,x}",
+        "rm -rf {docs,build}",
+        "rm -rf .cl{a..z}ude",
+        "rm -rf d*",
+        "rm -rf x{1..300}{1..300}",
+        "y=\"$(echo ')' $(rm -rf docs))\"",
     ],
 )
 def test_refused(repo: Repo, command: str) -> None:
@@ -222,6 +233,14 @@ def test_refused(repo: Repo, command: str) -> None:
         "echo x > docs/progress/notes.md",
         # A commit message in a heredoc inside $(...) is data, whatever commands it names
         "git commit -m \"$(cat <<'EOF'\nfix(kit): refuse rm -rf docs and rm .claude/settings.json [P0-13]\nEOF\n)\"",
+        # ... also with `1)` before backquotes, which ended the substitution early in the second round
+        "git commit -m \"$(cat <<'EOF'\ndocs(gates): third round [P0-13]\n\n1) `just check` ran three times\nEOF\n)\"",
+        # A bare * where nothing protected is found, a search of protected folders, a dry run, a branch named fix
+        "rm -rf build/*",
+        "cp dist/* /tmp/",
+        "grep -rn install docs/*",
+        "git -C . clean -n -e notes",
+        "git checkout -bfix",
     ],
 )
 def test_allowed(repo: Repo, command: str) -> None:
@@ -344,6 +363,9 @@ def test_a_folder_that_holds_a_protected_file_is_protected(repo: Repo) -> None:
     assert decision(repo.bash("rm -rf packages/qakit/src")) is None
     assert decision(repo.bash("rm -rf packages/notes")) is None
     assert decision(repo.bash("grep -rn rm packages")) is None
+    # A pattern counts by what it finds: packages/* finds qakit, which holds pyproject.toml
+    assert decision(repo.bash("rm -rf packages/*")) == "deny"
+    assert decision(repo.bash("rm -rf packages/notes/*")) is None
 
 
 def test_a_write_the_guard_cant_place_says_so(repo: Repo) -> None:
@@ -377,6 +399,15 @@ def test_a_refused_command_inside_quotes_says_why(repo: Repo) -> None:
     assert "search pattern" not in plain["hookSpecificOutput"]["permissionDecisionReason"]
 
 
+def test_a_substitution_ends_at_its_own_parenthesis() -> None:
+    """The second round of the phase 0 gate: a `)` in a heredoc, in quotes or in a comment ended a substitution."""
+    message = "git commit -m \"$(cat <<'EOF'\nfix: 1) run `just check`\nEOF\n)\""
+    assert substitutions(message) == ["cat <<'EOF'\nfix: 1) run `just check`\nEOF\n"]
+    assert substitutions("echo \"$(echo ')' $(rm -rf x))\"") == ["echo ')' $(rm -rf x)"]
+    assert substitutions("x=$(ls # a ) here\n); y=$(pwd)") == ["ls # a ) here\n", "pwd"]
+    assert substitutions("echo $((1 + (2 * 3)))") == ["(1 + (2 * 3))"]
+
+
 @pytest.mark.parametrize(
     ("command", "heads"),
     [
@@ -384,6 +415,7 @@ def test_a_refused_command_inside_quotes_says_why(repo: Repo) -> None:
         ("echo `cd x; rm y`; ls", ["echo `cd x; rm y`", "ls"]),
         ("x=$(cat <<EOF\nhi; there\nEOF\n); echo done", ["x=$(cat <<EOF\nhi; there\nEOF\n)", "echo done"]),
         ("echo $((1 + 2)); ls", ["echo $((1 + 2))", "ls"]),
+        ("x=\"$(cat <<'EOF'\n1) `a`\nEOF\n)\"; ls", ["x=\"$(cat <<'EOF'\n1) `a`\nEOF\n)\"", "ls"]),
         ("a && b || c | d", ["a", "b", "c", "d"]),
     ],
 )
