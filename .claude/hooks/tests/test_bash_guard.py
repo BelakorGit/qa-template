@@ -225,6 +225,16 @@ from _lib import split_shell, substitutions
         "x=$(ls # don't\n); rm -rf docs",
         # ... and arithmetic that ends on the line it starts: `<<` in it is a shift, so the next lines are commands (27)
         "echo $((1<<x))\ngit push --force origin task/P1-01\nx",
+        # The fifth round: a bare `{` in ${...} held it open past its `}`, which hid the cd after it (28); lines
+        # joined inside a message's heredoc, or not joined after arithmetic, hid a later command (18); and a
+        # credential file named inside a short option (29)
+        "line='a{b'; echo ${line%%{*}; cd docs; rm -rf blueprint",
+        "a=\"$(cat <<'EOF'\nsee \\\nEOF\n)\"\nrm -rf docs\nx=$(cat <<'EOF'\nEOF\n)",
+        "(( a << b ))\nrm -rf \\\ndocs",
+        "echo $((1<<x))\npip \\\ninstall requests",
+        "echo ${x/ #/_} && rm -rf \\\ndocs",
+        "grep -f.env.local x README.md",
+        "file -f.env.local",
     ],
 )
 def test_refused(repo: Repo, command: str) -> None:
@@ -311,6 +321,16 @@ def test_refused(repo: Repo, command: str) -> None:
         "cat <<EOF\nbody \\\nEOF\nrm -rf docs\nEOF",
         "cat <<'EOF'\n$(rm -rf docs)\nEOF",
         "cat <<EOF\n$(date) and `pwd`\nEOF",
+        # The fifth round: ordinary arithmetic, parameters and heredocs that round 5 refused
+        'echo "$((1 << 2))"',
+        "for ((i=1; i<=8; i<<=1)); do echo $i; done",
+        "cat <<'EOF' > /tmp/notes.md\nUse `cat <<EOF` to write it.\nEOF",
+        "cat <<PY > /tmp/probe.py\nPYTHON = str(1)\nPY",
+        "tee /tmp/notes.md <<EOF\n$(date)\nEOF",
+        "grep -f .env.example x README.md",
+        "echo $(( $(wc -l < pkg/calc.py) + 1 ))",
+        "line='a{b}'; echo \"${line%%{*}\"",
+        'git -C "$d" status --short',
     ],
 )
 def test_allowed(repo: Repo, command: str) -> None:
@@ -447,6 +467,10 @@ def test_allowed(repo: Repo, command: str) -> None:
         ("verifier", "gh run view 123 --web", False),
         ("verifier", "gh run view 123 -w", False),
         ("verifier", "gh run list -L 5", True),
+        ("verifier", "gh run list -w check -L 5", True),  # -w is --workflow there
+        # The fifth round: in Claude Code's shell find can be bfs, whose -rm deletes, so find is off the list (7a)
+        ("security-reviewer", "find pkg -name calc.py -rm", False),
+        ("code-reviewer", "find pkg -name '*.py'", False),
     ],
 )
 def test_read_only_agents(repo: Repo, agent: str, command: str, allowed: bool) -> None:
@@ -538,6 +562,8 @@ def test_a_substitution_ends_at_its_own_parenthesis() -> None:
     assert substitutions("echo \"$(echo ')' $(rm -rf x))\"") == ["echo ')' $(rm -rf x)"]
     assert substitutions("x=$(ls # a ) here\n); y=$(pwd)") == ["ls # a ) here\n", "pwd"]
     assert substitutions("echo $((1 + (2 * 3)))") == ["(1 + (2 * 3))"]
+    # The fifth round: no test proved that a `)` in ${...} doesn't end the substitution around it
+    assert substitutions("x=$(echo ${x:-)}; rm -rf docs)") == ["echo ${x:-)}; rm -rf docs"]
 
 
 @pytest.mark.parametrize(
@@ -560,7 +586,7 @@ def test_a_substitution_ends_at_its_own_parenthesis() -> None:
         # ... a backquoted command ends at its backquote, and an unquoted heredoc's code is the command's
         ("echo `cat <<EOF\nhi\nEOF`; ls\nEOF\n`", ["echo `cat <<EOF\nhi\nEOF`", "ls", "EOF", "`"]),
         ("cat <<EOF\nEO\\\nF\nls\nEOF", ["cat <<EOF", "ls", "EOF"]),
-        ("cat <<EOF\n$(pwd)\nEOF", ["cat <<EOF $(pwd)"]),
+        ("cat <<EOF\n$(pwd)\nEOF", ["cat <<EOF", ": $(pwd)"]),
     ],
 )
 def test_a_substitution_stays_whole_in_the_command_around_it(command: str, heads: list[str]) -> None:

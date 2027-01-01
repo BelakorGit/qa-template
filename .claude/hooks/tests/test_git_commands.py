@@ -100,6 +100,28 @@ REFUSED = {
         "git commit -m \"$(cat <<'EOF'\nx [P1-01]\nbody \\\nEOF\n)\" -n -m \"$(cat <<'EOF'\nEOF\n)\""
     ),
     "an-early-delimiter-line": "git commit -m \"$(cat <<'EOF'\nx [P1-01]\nEOF)\" -n -m \"$(cat <<'EOF'\nEOF\n)\"",
+    # The fifth round: git reads a negated or shortened option otherwise than the gate did (24), so a commit takes
+    # only the options it lists; a program the guard can't name never reaches the gate (25); and a `~` becomes a
+    # folder's path, so git gets other words than the guard read (31)
+    "a-negated-message": "git commit -m 'x [P1-01]' --no-message -m wip",
+    "a-negated-all": "git commit -a --no-all -m 'x [P1-01]'",
+    "a-cleanup-mode": "git commit --cleanup=scissors -m 'x [P1-01]'",
+    "a-shortened-message-option": "git commit --mess 'x [P1-01]'",
+    "a-group-with-an-unlisted-option": "git commit -uno -m 'x [P1-01]'",
+    "git-from-a-substitution": "GIT=$(command -v git); $GIT commit -m 'x [P1-01]'",
+    "git-through-env-and-a-variable": "GIT=git; env $GIT commit -m 'x [P1-01]'",
+    "git-in-backquotes": "`command -v git` commit -m 'x [P1-01]'",
+    "git-fed-by-xargs": "echo commit -m 'x [P1-01]' | xargs git",
+    "an-alias-for-git": "alias g=git\ng commit -m 'x [P1-01]'",
+    "git-in-a-function-with-its-words": "g() { git \"$@\"; }; g commit -m 'x [P1-01]'",
+    "a-tilde-bash-would-expand": "git commit --author ~ -m 'x [P1-01]'",
+    # ... and a line continuation inside a word, which bash takes out (`--amen` is --amend), a redirection target that
+    # goes on into a quote, a tab after commit and a newline before git, for which the gate's hook may not run
+    "a-continued-amend": "git commit -m 'x [P1-01]' --a\\\nmen",
+    "a-trailer-continued-into-its-value": "git commit -m 'x [P1-01]' --trailer\\\n-n",
+    "a-redirection-target-that-goes-on": "git commit -m 'x [P1-01]' > /tmp/x'-a'",
+    "a-tab-after-commit": "git commit\t-m 'x [P1-01]'",
+    "a-newline-before-git": "\ngit commit -m 'x [P1-01]'",
 }
 
 ALLOWED = {
@@ -135,6 +157,16 @@ ALLOWED = {
         'git commit -m "$(cat <<\'EOF\'\nx [P1-01]\n\nround #3: "a && b" and it\'s done\nEOF\n)"'
     ),
     "a-trailer-whose-value-looks-like-an-option": "git commit --trailer -a -m 'x [P1-01]'",
+    # The fifth round: the options a commit may take, alone, spelled out or in a group
+    "quiet-and-signed-off-in-a-group": "git commit -sqm 'x [P1-01]'",
+    "message-and-all-spelled-out": "git commit --message='x [P1-01]' --all --signoff --quiet",
+    "git-with-a-variable-in-its-words": 'for f in pkg/calc.py tests/test_calc.py; do git add "$f"; done',
+    "a-heredoc-message-that-shows-a-heredoc": (
+        "git commit -m \"$(cat <<'EOF'\nx [P1-01]\n\nWrite it with `cat <<EOF`.\nEOF\n)\""
+    ),
+    "a-heredoc-message-whose-last-line-ends-in-a-backslash": (
+        "git commit -m \"$(cat <<'EOF'\nx [P1-01]\n\nends in a backslash \\\nEOF\n)\""
+    ),
 }
 
 
@@ -191,8 +223,9 @@ def test_the_gate_ignores_commands_that_only_name_a_commit(repo: Repo) -> None:
 def test_the_gate_reads_a_message_in_a_group_of_options(ready: Repo) -> None:
     """-am stages the tracked changes and takes the message: the gate reads it as the subject."""
     assert decision(ready.gate(f"git commit -am {MESSAGE}")) is None
-    assert decision(ready.gate(f"git commit -uno -m {MESSAGE}")) is None
+    assert decision(ready.gate(f"git commit -sqm {MESSAGE}")) is None
     assert decision(ready.gate(f"git commit -anm {MESSAGE}")) == "deny"
+    assert decision(ready.gate(f"git commit -uno -m {MESSAGE}")) == "deny"  # not listed (the fifth round)
 
 
 def test_the_gate_refuses_a_commit_of_chosen_paths(ready: Repo) -> None:

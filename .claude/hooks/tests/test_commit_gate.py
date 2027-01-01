@@ -224,6 +224,23 @@ def test_the_subject_is_the_first_message_git_gets(ready: Repo) -> None:
     assert "got 'wip'" in reason(out)
 
 
+def test_the_gate_reads_the_commit_as_written(ready: Repo) -> None:
+    """The fifth round of the phase 0 gate: the gate joined lines before reading the commit, so it read a subject
+    with the task id, while git keeps the backslash in the heredoc and gets `feat(calc): add \\` (18)."""
+    out = ready.gate("git commit -m \"$(cat <<'EOF'\nfeat(calc): add \\\nnumbers [P1-01]\nEOF\n)\"")
+    assert decision(out) == "deny"
+    assert "Name the task" in reason(out)
+
+
+def test_a_negated_option_is_refused(ready: Repo) -> None:
+    """... and git takes `--no-message` for dropping the messages before it, and `--no-all` for undoing -a (24)."""
+    out = ready.gate("git commit -m 'feat(calc): add numbers [P1-01]' --no-message -m wip")
+    assert decision(out) == "deny"
+    assert "`--no-message` isn't one of them" in reason(out)
+    ready.write("pkg/calc.py", "def add(a, b):\n    return b + a\n")
+    assert decision(ready.gate("git commit -a --no-all -m 'feat(calc): add numbers [P1-01]'")) == "deny"
+
+
 def test_a_message_over_several_lines(ready: Repo) -> None:
     message = "feat(calc): add numbers [P1-01]\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
     out = ready.gate(f'git commit -m "{message}"')
