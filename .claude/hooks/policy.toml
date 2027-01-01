@@ -186,7 +186,11 @@ why = "No broad rm -r."
 
 [[bash.deny]]
 regex = '(^|[\s;&|(])(pip3?|python3?\s+-m\s+pip)\s+install\b|\buv\s+pip\s+install\b'
-why = "Dependencies go through `uv add`, which a person approves; never pip install."
+why = "Dependencies go through `uv add`, which a person runs; never pip install."
+
+[[bash.deny]]
+regex = '(^|[\s;&|(])uv\s+(add|remove)\b'
+why = "uv add and uv remove write pyproject.toml, which the sandbox keeps read-only (ADR 0028). Ask the person to run it in a normal terminal, after the cooldown of section 22."
 
 [[bash.deny]]
 regex = '(^|[\s;&|(])(curl|wget)\b'

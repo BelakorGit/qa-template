@@ -127,33 +127,50 @@ HEREDOC = re.compile(r"<<(-?)[ \t]*(['\"]?)([A-Za-z_][\w.-]*)\2")
 Segment = tuple[str, str, str]
 
 
-# One pass of a character scanner; splitting it up would scatter the quote and heredoc state.
-def _inline_heredocs(command: str, i: int, pending: list[tuple[str, bool]], head: list[str]) -> int:
+def _inline_heredocs(command: str, i: int, pending: list[tuple[str, bool]], head: list[str]) -> tuple[int, bool]:
     """Inside `$(...)` or backquotes: keep the bodies of the heredocs that start at i in the head, delimiter lines
-    included, and return where they end."""
-    n = len(command)
-    for delimiter, strip_tabs in pending:
-        while i < n:
-            j = command.find("\n", i)
-            end = n if j == -1 else j
-            line = command[i:end]
-            head.append(command[i : n if j == -1 else j + 1])
-            i = n if j == -1 else j + 1
-            if (line.lstrip("\t") if strip_tabs else line) == delimiter:
-                break
+    included, and return where they end and whether every delimiter line came."""
+    end, closed = _bodies_end(command, i, pending)
+    head.append(command[i:end])
     pending.clear()
-    return i
+    return end, closed
 
 
-def split_shell(command: str) -> tuple[list[Segment], list[tuple[int, int]]]:  # noqa: PLR0912, PLR0915
+def _arithmetic_end(text: str, i: int) -> int:
+    """Just after the `))` that closes the arithmetic whose `((` starts at i, as in `$((1 << 2))` or `(( x++ ))`,
+    where `<<` is a shift and no heredoc."""
+    depth, j, n = 0, i, len(text)
+    while j < n:
+        depth += {"(": 1, ")": -1}.get(text[j], 0)
+        j += 1
+        if depth == 0:
+            return j
+    return n
+
+
+def split_shell(command: str) -> tuple[list[Segment], list[tuple[int, int]]]:
     """Split at `&&`, `||`, `;`, `|`, `|&`, `&` and newlines outside quotes, heredoc bodies, `$(...)` and backquotes.
 
     Returns each command as (head, body, separator): the head is its text with any quoted strings,
     even ones that span lines; the body is the text of its heredocs; the separator is what ended it.
     Also returns the spans of quoted text. A `$(...)` or backquoted command stays whole in the head of the command
     around it, heredocs included, as `substitutions` reads it from there: the second round of the phase 0 gate found
-    that `x=$(cd docs; rm -rf blueprint)` was split at its `;`, so the cd was lost.
+    that `x=$(cd docs; rm -rf blueprint)` was split at its `;`, so the cd was lost. A comment is left out, and `<<`
+    in arithmetic is a shift: the third round found that `ls # <<x` or `echo $((1<<x))` made every later line a
+    heredoc's text, and an apostrophe in a comment opened a quote.
     """
+    found, spans, _closed = _split(command)
+    return found, spans
+
+
+def unclosed_heredoc(command: str) -> bool:
+    """Whether a heredoc of the command never gets its delimiter line, so the guard can't tell where its text ends and
+    the commands after it begin."""
+    return not _split(command)[2]
+
+
+# One pass of a character scanner; splitting it up would scatter the quote and heredoc state.
+def _split(command: str) -> tuple[list[Segment], list[tuple[int, int]], bool]:  # noqa: PLR0912, PLR0915
     found: list[Segment] = []
     spans: list[tuple[int, int]] = []
     head: list[str] = []
@@ -161,6 +178,7 @@ def split_shell(command: str) -> tuple[list[Segment], list[tuple[int, int]]]:  #
     pending: list[tuple[str, bool]] = []
     quote, start, i, n = "", 0, 0, len(command)
     nested, backquoted = 0, False  # open `$(` and the `(` inside one; inside a backquoted command
+    closed = True  # every heredoc so far got its delimiter line
 
     def flush(separator: str = "") -> None:
         text = "".join(head).strip()
@@ -191,9 +209,18 @@ def split_shell(command: str) -> tuple[list[Segment], list[tuple[int, int]]]:  #
             head.append(command[i : i + 2])
             i += 2
             continue
+        if c == "#" and (i == 0 or command[i - 1] in WORD_BREAK):
+            end = command.find("\n", i)  # a comment: left out, while its newline still ends the command
+            i = n if end == -1 else end
+            continue
+        if command.startswith(("$((", "(("), i):
+            end = _arithmetic_end(command, i + (c == "$"))
+            head.append(command[i:end])
+            i = end
+            continue
         if c == "`":
             backquoted = not backquoted
-        elif command.startswith("$(", i) and not command.startswith("$((", i):
+        elif command.startswith("$(", i):
             nested += 1
             head.append("$(")
             i += 2
@@ -213,19 +240,23 @@ def split_shell(command: str) -> tuple[list[Segment], list[tuple[int, int]]]:  #
             head.append(c)
             i += 1
             if c == "\n":
-                i = _inline_heredocs(command, i, pending, head)
+                i, inline_closed = _inline_heredocs(command, i, pending, head)
+                closed = closed and inline_closed
             continue
         if c == "\n":
             i += 1
             for delimiter, strip_tabs in pending:
+                ended = False
                 while i < n:
                     j = command.find("\n", i)
                     end = n if j == -1 else j
                     line = command[i:end]
                     i = n if j == -1 else j + 1
                     if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                        ended = True
                         break
                     body.append(line + "\n")
+                closed = closed and ended
             pending.clear()
             flush("\n")
             continue
@@ -243,7 +274,7 @@ def split_shell(command: str) -> tuple[list[Segment], list[tuple[int, int]]]:  #
     if quote:
         spans.append((start, n))
     flush()
-    return found, spans
+    return found, spans, closed and not pending
 
 
 def words(text: str) -> list[str]:
@@ -259,15 +290,23 @@ WORD_BREAK = " \t\n;&|()<>"
 
 def _heredoc_end(command: str, i: int, pending: list[tuple[str, bool]]) -> int:
     """Where the heredoc bodies that start at i end: just after the last one's delimiter line."""
-    n = len(command)
+    return _bodies_end(command, i, pending)[0]
+
+
+def _bodies_end(command: str, i: int, pending: list[tuple[str, bool]]) -> tuple[int, bool]:
+    """Where the heredoc bodies that start at i end, and whether each one's delimiter line came."""
+    n, closed = len(command), True
     for delimiter, strip_tabs in pending:
+        ended = False
         while i < n:
             j = command.find("\n", i)
             line = command[i : n if j == -1 else j]
             i = n if j == -1 else j + 1
             if (line.lstrip("\t") if strip_tabs else line) == delimiter:
+                ended = True
                 break
-    return i
+        closed = closed and ended
+    return i, closed
 
 
 def join_continuations(command: str) -> str:
@@ -300,6 +339,10 @@ def join_continuations(command: str) -> str:
         elif c == "#" and (not out or out[-1][-1] in WORD_BREAK):
             j = command.find("\n", i)
             j = n if j == -1 else j
+            out.append(command[i:j])
+            i = j
+        elif command.startswith(("$((", "(("), i):
+            j = _arithmetic_end(command, i + (c == "$"))  # `<<` in arithmetic is a shift
             out.append(command[i:j])
             i = j
         elif command.startswith("<<<", i):
@@ -483,6 +526,8 @@ def substitution_end(text: str, i: int) -> int:
         elif c == "\n" and pending:
             j = _heredoc_end(text, j + 1, pending)
             pending = []
+        elif text.startswith(("$((", "(("), j):
+            j = _arithmetic_end(text, j + (c == "$"))  # `<<` in arithmetic is a shift
         elif text.startswith("$(", j):
             j = substitution_end(text, j + 2) + 1
         else:
@@ -708,6 +753,102 @@ OWN_SUBJECT = "No --fixup or --squash: git then writes a subject of its own in p
 COMMIT_PICKS = ("--only", "--include", "--interactive", "--patch", "--pathspec-from-file", "--pathspec-file-nul")
 COMMIT_OWN_SUBJECT = ("--fixup", "--squash")
 COMMIT_SHORT_PICKS = "oip"
+
+
+COMMIT_FORM = (
+    "Commit in the one form the guard and the gate read for certain (ADR 0028): `git commit -m '<message>'`, "
+    '`git commit -m "<message with no unescaped $ or backquote>"`, or `git commit -m "$(cat <<\'EOF\' ...)"` '
+    'with the delimiter alone on the line before `)"`, and nothing else in the command.'
+)
+_COMMIT_PLAIN = re.compile(r"[A-Za-z0-9_./:=@%+,^~-]+")
+_COMMIT_REDIRECT = re.compile(r"2>&1|[12]?(?:>>|>\||>)[ \t]*[A-Za-z0-9_./:=@%+,^~-]+")
+_COMMIT_HEREDOC = re.compile(r"\"\$\(cat <<'([A-Za-z_][\w.-]*)'\n")
+
+
+def commit_form(command: str) -> tuple[list[str], list[str]] | None:
+    """The words git gets from a commit command, and its redirections, if the command has only the forms the guard and
+    the gate read for certain: plain words, text in single quotes, text in double quotes with no unescaped $ or
+    backquote, and a message written as `"$(cat <<'EOF' ... EOF)"`, which prints the heredoc as it is. None for
+    anything else. The phase 0 gate's third round found that an unquoted `$(cat <<'EOF' ...)` hid `-n` or a path from
+    both, as their words ended where the substitution began."""
+    text = join_continuations(command).strip()
+    said: list[str] = []
+    redirects: list[str] = []
+    word: list[str] | None = None
+    i = 0
+    while i < len(text):
+        if text[i] in " \t":
+            if word is not None:
+                said.append("".join(word))
+                word = None
+            i += 1
+            continue
+        part = _commit_part(text, i, word is None)
+        if part is None:
+            return None  # $, a backquote, a backslash, a pattern, a separator, a comment or an open quote
+        kind, value, i = part
+        if kind == "redirect":
+            redirects.append(value)
+        elif kind == "message":
+            said.append(value)
+        else:
+            word = [*(word or []), value]
+    if word is not None:
+        said.append("".join(word))
+    return said, redirects
+
+
+def _commit_part(text: str, i: int, starts_word: bool) -> tuple[str, str, int] | None:
+    """The part of a commit command at i: ("message", what `"$(cat <<'EOF' ...)"` prints, end), a redirection, or a
+    piece of a word (plain text, or what a pair of quotes holds); None for anything the form doesn't take."""
+    if starts_word and (message := _commit_heredoc(text, i)):
+        return "message", *message
+    if starts_word and (redirect := _COMMIT_REDIRECT.match(text, i)):
+        return "redirect", redirect.group(0), redirect.end()
+    if text[i] == "'":
+        close = text.find("'", i + 1)
+        return None if close == -1 else ("word", text[i + 1 : close], close + 1)
+    if text[i] == '"':
+        return _commit_double_quoted(text, i + 1)
+    if plain := _COMMIT_PLAIN.match(text, i):
+        return "word", plain.group(0), plain.end()
+    return None
+
+
+def _commit_double_quoted(text: str, i: int) -> tuple[str, str, int] | None:
+    """What double quotes hold from i to their end, as the shell reads it: a backslash keeps a `"`, `\\`, `$` or
+    backquote as it is, and stays before any other character. None for an unescaped `$` or backquote, which would
+    run or expand something, and for a quote that never closes."""
+    out, n = [], len(text)
+    while i < n:
+        c = text[i]
+        if c == "\\" and i + 1 < n:
+            out.append(text[i + 1] if text[i + 1] in '"\\$`' else text[i : i + 2])
+            i += 2
+        elif c == '"':
+            return "word", "".join(out), i + 1
+        elif c in "$`":
+            return None
+        else:
+            out.append(c)
+            i += 1
+    return None
+
+
+def _commit_heredoc(text: str, i: int) -> tuple[str, int] | None:
+    """A message written as `"$(cat <<'EOF' ... EOF)"` at i, with the delimiter alone on its line and `)"` right after
+    it: (what it prints, where it ends). $(...) drops the trailing newlines."""
+    heredoc = _COMMIT_HEREDOC.match(text, i)
+    if heredoc is None:
+        return None
+    lines, j = [], heredoc.end()
+    while (end := text.find("\n", j)) != -1:
+        line, j = text[j:end], end + 1
+        if line == heredoc.group(1):
+            closed = text.startswith(')"', j) and text[j + 2 : j + 3] in ("", " ", "\t")
+            return ("\n".join(lines).rstrip("\n"), j + 2) if closed else None
+        lines.append(line)
+    return None
 
 
 def commit_flag_problems(args: list[str]) -> list[str]:
