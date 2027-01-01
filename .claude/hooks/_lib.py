@@ -141,16 +141,21 @@ def heredoc_at(text: str, i: int) -> tuple[Heredoc, int] | None:
 def backquote_end(text: str, j: int) -> int:
     """Just after the backquote that closes a backquoted command whose code starts at j: the next one no backslash
     escapes, as bash finds it, whatever quotes or comments the code holds."""
+    return min(_backquote_close(text, j) + 1, len(text))
+
+
+def _backquote_close(text: str, j: int) -> int:
+    """Where the backquote that closes a backquoted command whose code starts at j stands, or the text's length."""
     n = len(text)
     while j < n and text[j] != "`":
         j += 2 if text[j] == "\\" else 1
-    return min(j + 1, n)
+    return min(j, n)
 
 
 def _inline_heredocs(command: str, i: int, pending: list[Heredoc], head: list[str]) -> tuple[int, bool]:
     """Inside `$(...)`: keep the bodies of the heredocs that start at i in the head, delimiter lines included, and
     return where they end and whether every delimiter line came."""
-    end, closed = _bodies_end(command, i, pending)
+    end, closed = _bodies_end(command, i, pending, nested=True)
     head.append(command[i:end])
     pending.clear()
     return end, closed
@@ -288,14 +293,17 @@ def _split(command: str) -> tuple[list[Segment], list[tuple[int, int]], bool]:  
             continue
         if c == "\n":
             i += 1
+            codes: list[str] = []
             for heredoc in pending:
-                lines, i, ended = _read_body(command, i, heredoc)
+                lines, i, ended = _read_body(command, i, heredoc, nested=False)
                 body.extend(line + "\n" for line in lines)
-                if not heredoc[2]:  # bash runs the $(...) and backquotes in an unquoted heredoc's text
-                    head.extend(f" $({code})" for code in body_code("\n".join(lines)))
+                codes += [] if heredoc[2] else body_code("\n".join(lines))
                 closed = closed and ended
             pending.clear()
             flush("\n")
+            if codes:  # bash runs the $(...) and backquotes in an unquoted heredoc's text: judged as a command of
+                # their own, as `: $(...)`, so they aren't words of the command that reads the heredoc (the fifth round)
+                found.append((": " + " ".join(f"$({code})" for code in codes), "", "\n"))
             continue
         if command[i : i + 2] in ("&&", "||", "|&"):
             flush(command[i : i + 2])
@@ -328,9 +336,10 @@ def comment_starts(text: str, i: int, start: int = 0) -> bool:
 
 
 def _param_end(text: str, i: int, in_double: bool = False) -> int:
-    """Just after the `}` that closes the `${...}` at i. Quotes and substitutions in it are skipped, as are nested
-    braces; in double quotes a single quote in it is a plain character."""
-    depth, j, n = 0, i + 2, len(text)
+    """Just after the `}` that closes the `${...}` at i. Quotes, substitutions and a nested `${...}` in it are skipped;
+    in double quotes a single quote in it is a plain character. A bare `{` opens nothing, as in `${line%%{*}`, which
+    bash closes at its first `}`: the fifth round of the phase 0 gate found that counting it hid a later cd."""
+    j, n = i + 2, len(text)
     while j < n:
         c = text[j]
         if c == "\\":
@@ -344,14 +353,8 @@ def _param_end(text: str, i: int, in_double: bool = False) -> int:
             j = substitution_end(text, j + 2) + 1
         elif text.startswith("${", j):
             j = _param_end(text, j, in_double)
-        elif c == "{":
-            depth += 1
-            j += 1
         elif c == "}":
-            if depth == 0:
-                return j + 1
-            depth -= 1
-            j += 1
+            return j + 1
         else:
             j += 1
     return n
@@ -364,12 +367,8 @@ def words(text: str) -> list[str]:
         return text.split()
 
 
-# A comment starts at a `#` that begins a word.
-WORD_BREAK = " \t\n;&|()<>"
-
-
 ARITHMETIC_AFTER = frozenset(
-    ("", "if", "then", "else", "elif", "do", "while", "until", "!", "time", "{", "(", "&&", "||")
+    ("", "if", "then", "else", "elif", "do", "while", "until", "!", "time", "{", "(", "&&", "||", "for")
 )
 
 
@@ -399,26 +398,27 @@ def arithmetic_command_end(command: str, i: int, before: str) -> int | None:
 
 
 def _heredoc_end(command: str, i: int, pending: list[Heredoc]) -> int:
-    """Where the heredoc bodies that start at i end: just after the last one's delimiter line."""
-    return _bodies_end(command, i, pending)[0]
+    """Where the heredoc bodies that start at i, outside any $(...), end: just after the last one's delimiter line."""
+    return _bodies_end(command, i, pending, nested=False)[0]
 
 
-def _bodies_end(command: str, i: int, pending: list[Heredoc]) -> tuple[int, bool]:
+def _bodies_end(command: str, i: int, pending: list[Heredoc], nested: bool) -> tuple[int, bool]:
     """Where the heredoc bodies that start at i end, and whether each one got its delimiter line alone (_read_body)."""
     closed = True
     for heredoc in pending:
-        _lines, i, ended = _read_body(command, i, heredoc)
+        _lines, i, ended = _read_body(command, i, heredoc, nested)
         closed = closed and ended
     return i, closed
 
 
-def _read_body(command: str, i: int, heredoc: Heredoc) -> tuple[list[str], int, bool]:
+def _read_body(command: str, i: int, heredoc: Heredoc, nested: bool) -> tuple[list[str], int, bool]:
     """The lines of the heredoc body that starts at i, as bash reads them, where it ends, and whether it got its
     delimiter line alone. In an unquoted heredoc a line that ends in an odd number of backslashes goes on to the next,
     so `EO\\` and `F` make the delimiter EOF, and `<<-` strips the tabs before the joined line. Inside `$(...)` bash
-    5.2 also ends a heredoc at a line that starts with its delimiter and holds a `)` after it, such as `EOF)`, and
-    reads the rest of the line as commands; such a line, or one with a backquote after the delimiter, counts as no
-    delimiter line, so the command is refused rather than read two ways."""
+    5.2 also ends a heredoc at a line that starts with its delimiter and holds a `)` after it, such as `EOF)` or
+    `PYTHON = str(1)` under `PY`, and reads the rest of the line as commands; inside one (nested), such a line counts
+    as no delimiter line, so the command is refused rather than read two ways. Outside, bash reads it as text, as the
+    fifth round of the phase 0 gate found. A backquoted command ends at its backquote, heredoc or not."""
     delimiter, strip_tabs, quoted = heredoc
     lines: list[str] = []
     n = len(command)
@@ -428,7 +428,7 @@ def _read_body(command: str, i: int, heredoc: Heredoc) -> tuple[list[str], int, 
             line = line.lstrip("\t")
         if line == delimiter:
             return lines, i, True
-        if early_delimiter(line, delimiter):
+        if nested and early_delimiter(line, delimiter):
             return lines, i, False
         lines.append(line)
     return lines, i, False
@@ -449,7 +449,7 @@ def _body_line(command: str, i: int, quoted: bool) -> tuple[str, int]:
 
 def early_delimiter(line: str, delimiter: str) -> bool:
     """Whether bash may end a heredoc at this body line though it isn't the delimiter alone (see _read_body)."""
-    return line.startswith(delimiter) and any(c in line[len(delimiter) :] for c in ")`")
+    return line.startswith(delimiter) and ")" in line[len(delimiter) :]
 
 
 def body_code(text: str) -> list[str]:
@@ -465,29 +465,45 @@ def body_code(text: str) -> list[str]:
             found.append(text[j + 2 : end])
             j = end + 1
         elif text[j] == "`":
-            end = backquote_end(text, j + 1)
-            found.append(text[j + 1 : max(end - 1, j + 1)])
-            j = end
+            close = _backquote_close(text, j + 1)
+            found.append(text[j + 1 : close])
+            j = close + 1
         else:
             j += 1
     return found
 
 
-def _joined_in_quotes(text: str) -> str:
-    """Double-quoted text with each backslash before a newline taken out, as the shell does there."""
+def _joined_double_quoted(text: str) -> str:
+    """Double-quoted text as the shell reads it: a backslash before a newline is taken out, and a $(...) in it is
+    joined as code, where a heredoc's text stays as it is. The fifth round of the phase 0 gate found that taking the
+    backslash out there too hid a heredoc's delimiter line, as in `a="$(cat <<'EOF'⏎see \\⏎EOF⏎)"`, and with it every
+    line up to the next heredoc."""
     out, i, n = [], 0, len(text)
     while i < n:
         if text[i] == "\\" and i + 1 < n:
             out.append("" if text[i + 1] == "\n" else text[i : i + 2])
             i += 2
+        elif text.startswith("$((", i):
+            end = _arithmetic_end(text, i + 1)
+            out.append(text[i:end])
+            i = end
+        elif text.startswith("$(", i):
+            end = substitution_end(text, i + 2)
+            out.append("$(" + join_continuations(text[i + 2 : end]) + text[end : end + 1])
+            i = end + 1
         else:
             out.append(text[i])
             i += 1
     return "".join(out)
 
 
+def _current(out: list[str]) -> str:
+    """The text of the command being read, since the last separator."""
+    return re.split(r"[\n;&|]", "".join(out))[-1]
+
+
 # A character scanner, like split_shell's: splitting it up would scatter the quote and heredoc state.
-def join_continuations(command: str) -> str:  # noqa: PLR0912
+def join_continuations(command: str) -> str:  # noqa: PLR0912, PLR0915
     """The command as the shell reads it: a backslash that ends a line joins the next line to it.
 
     Not in single quotes, comments or heredoc bodies, where a backslash before a newline stays. The guards judge this
@@ -512,7 +528,7 @@ def join_continuations(command: str) -> str:  # noqa: PLR0912
             i += 1
         elif c == '"':  # read whole, as split_shell does; a backslash before a newline in it joins the lines too
             j = double_quote_end(command, i + 1)
-            out.append(_joined_in_quotes(command[i:j]))
+            out.append(_joined_double_quoted(command[i:j]))
             i = j
         elif c == "#" and comment_starts(command, i):
             j = command.find("\n", i)
@@ -526,6 +542,9 @@ def join_continuations(command: str) -> str:  # noqa: PLR0912
         elif command.startswith("$((", i):
             j = _arithmetic_end(command, i + 1)  # `<<` in arithmetic is a shift
             out.append(command[i:j])
+            i = j
+        elif command.startswith("((", i) and (j := arithmetic_command_end(command, i, _current(out)) or 0):
+            out.append(command[i:j])  # `(( a << b ))`: no heredoc, so the next lines are joined too (the fifth round)
             i = j
         elif command.startswith("<<<", i):
             out.append("<<<")
@@ -672,11 +691,9 @@ def substitution_spans(text: str) -> list[tuple[int, int]]:
             found.append((i + 2, end))
             i = end + 1
         elif c == "`":
-            j = i + 1
-            while j < n and text[j] != "`":
-                j += 2 if text[j] == "\\" else 1
-            found.append((i + 1, min(j, n)))
-            i = j + 1
+            close = _backquote_close(text, i + 1)
+            found.append((i + 1, close))
+            i = close + 1
         else:
             i += 1
     return found
@@ -716,7 +733,7 @@ def substitution_end(text: str, i: int, issues: list[str] | None = None) -> int:
                 issues.append("a heredoc delimiter the guard doesn't read")
             j += 2
         elif c == "\n" and pending:
-            j, closed = _bodies_end(text, j + 1, pending)
+            j, closed = _bodies_end(text, j + 1, pending, nested=True)
             if not closed and issues is not None:
                 issues.append("a heredoc without its delimiter line alone")
             pending = []
@@ -742,6 +759,8 @@ def double_quote_end(text: str, j: int, issues: list[str] | None = None) -> int:
             j += 2
         elif c == '"':
             return j + 1
+        elif text.startswith("$((", j):
+            j = _arithmetic_end(text, j + 1)  # `<<` in arithmetic is a shift, as in "$((1 << 2))"
         elif text.startswith("$(", j):
             j = substitution_end(text, j + 2, issues) + 1
         elif text.startswith("${", j):
@@ -917,6 +936,22 @@ def runs_commit(text: str, depth: int = 0) -> bool:
     return False
 
 
+# The options a commit may take (read_commit), and whether each takes a value: the message, staging the tracked
+# changes, a sign-off, a quiet run, the author and a trailer. Anything else is refused, as git reads some of them, such
+# as --no-message or --no-all, in ways that undo what the gate read (ADR 0028).
+COMMIT_LONG = {
+    "--message": True,
+    "--all": False,
+    "--signoff": False,
+    "--quiet": False,
+    "--author": True,
+    "--trailer": True,
+}
+COMMIT_SHORT = {"m": True, "a": False, "s": False, "q": False}
+COMMIT_OPTION = (
+    "A commit takes only -m/--message, -a/--all, -s/--signoff, -q/--quiet, --author and --trailer, spelled out, so the "
+    "guard and the gate read what git does (ADR 0028); `{option}` isn't one of them."
+)
 # Short options of git commit that take a value: the rest of their group, or the next word
 COMMIT_VALUE_FLAGS = "mFCct"
 COMMIT_LONG_WITH_VALUE = frozenset(
@@ -956,9 +991,18 @@ COMMIT_FORM = (
     'with the delimiter alone on the line before `)"`, and nothing else in the command.'
 )
 COMMIT_AS_WRITTEN = (
-    "Write `git commit` as it is at the start of the command, unquoted and with one space between the two words: the "
-    "commit gate's hook runs on that text (ADR 0028)."
+    "Write `git commit` as it is at the start of the command, unquoted, with one space between the two words and a "
+    "space after them: the commit gate's hook runs on that text (ADR 0028)."
 )
+
+
+def commit_as_written(command: str) -> bool:
+    """Whether a command starts with `git commit` as the commit gate's hook sees it, `Bash(git commit *)`: nothing
+    before it, one space between the words and a space after them. The fifth round of the phase 0 gate found a tab
+    after commit, or a newline before git, let through, for which the hook may not run."""
+    return re.match(r"git commit(?: |$)", command) is not None
+
+
 _COMMIT_PLAIN = re.compile(r"[A-Za-z0-9_./:=@%+,^~-]+")
 _COMMIT_REDIRECT = re.compile(r"2>&1|[12]?(?:>>|>\||>)[ \t]*[A-Za-z0-9_./:=@%+,^~-]+")
 _COMMIT_HEREDOC = re.compile(r"\"\$\(cat <<'([A-Za-z_][\w.-]*)'\n")
@@ -970,17 +1014,21 @@ def commit_form(command: str) -> list[str] | None:
     written as `"$(cat <<'EOF' ... EOF)"`, which prints the heredoc as it is, and redirections, which `alone` judges.
     None for anything else. It reads the command as written: the phase 0 gate's third round found that an unquoted
     `$(cat <<'EOF' ...)` hid `-n` or a path, and the fourth that joining lines before reading the heredoc let a
-    backslash at a line's end hide its delimiter, where bash keeps the backslash."""
+    backslash at a line's end hide its delimiter, where bash keeps the backslash. Outside quotes a backslash before a
+    newline is taken out and the word goes on, so `--a\\⏎men` is `--amen`, as the fifth round found."""
     text = command.strip()
     said: list[str] = []
     word: list[str] | None = None
     i = 0
     while i < len(text):
-        if text[i] in " \t" or text.startswith("\\\n", i):  # a backslash before a newline joins the lines
+        if text.startswith("\\\n", i):  # a line continuation: taken out, the word goes on
+            i += 2
+            continue
+        if text[i] in " \t":
             if word is not None:
                 said.append("".join(word))
                 word = None
-            i += 2 if text[i] == "\\" else 1
+            i += 1
             continue
         part = _commit_part(text, i, word is None)
         if part is None:
@@ -1001,6 +1049,9 @@ def _commit_part(text: str, i: int, starts_word: bool) -> tuple[str, str, int] |
     if starts_word and (message := _commit_heredoc(text, i)):
         return "message", *message
     if starts_word and (redirect := _COMMIT_REDIRECT.match(text, i)):
+        after = text[redirect.end() : redirect.end() + 2]
+        if after[:1] not in ("", " ", "\t") and after != "\\\n":
+            return None  # the target goes on, as in `> /tmp/x'-a'`, where bash writes /tmp/x-a and git gets no -a
         return "redirect", redirect.group(0), redirect.end()
     if text[i] == "'":
         close = text.find("'", i + 1)
@@ -1072,11 +1123,11 @@ def commit_flag_problems(args: list[str]) -> list[str]:
 
 def read_commit(args: list[str]) -> tuple[list[str], bool, list[str]]:
     """git commit's arguments, read once for the guard and the gate alike: the -m messages in order, whether -a or
-    --all stages tracked changes, and what's wrong with them: -n, -o, -i or -p, alone or in a group of short options;
-    --no-verify, --amend, --only, --include, --interactive, --patch, the pathspec options, --fixup and --squash, also
-    shortened as git allows; a message the gate can't read (-F, -e, -t, -c or -C and their long forms); and any path,
-    also after `--`. An option's value, such as a message or --trailer's, is no option and no path: the fourth round
-    of the phase 0 gate found that the gate's own loop took the `-a` of `--trailer -a` for --all."""
+    --all stages tracked changes, and what's wrong with them. A commit takes only the options in COMMIT_LONG and
+    COMMIT_SHORT, spelled out, alone or as a group of short ones such as -am: the fifth round of the phase 0 gate
+    found that git reads `--no-message` and `--no-all` as undoing what the gate had read, and the fourth that the
+    gate's own loop took the `-a` of `--trailer -a` for --all. An option's value, such as a message, is no option and
+    no path; any other word is a path, which commits other content than the index."""
     messages: list[str] = []
     stage_all = False
     problems: list[str] = []
@@ -1084,79 +1135,50 @@ def read_commit(args: list[str]) -> tuple[list[str], bool, list[str]]:
     while i < len(args):
         arg = args[i]
         i += 1
-        if arg == "--":
-            problems += [ONLY_THE_INDEX] if args[i:] else []
-            break
-        if arg.startswith("--"):
-            problem, takes_value = _long_commit_option(arg)
-            name, _, value = arg.partition("=")
-            if takes_value:
+        if arg.startswith("--") and arg != "--":
+            name, equals, value = arg.partition("=")
+            takes = COMMIT_LONG.get(name)
+            if takes is None or (equals and not takes):
+                problems.append(_commit_refusal(name))
+                i += 1 if not equals and abbreviates(name, COMMIT_LONG_WITH_VALUE) else 0
+                continue
+            if takes and not equals:
                 value, i = (args[i] if i < len(args) else ""), i + 1
-            problems += [problem] if problem else []
-            if abbreviates(name, ("--message",)):
-                messages.append(value)
-            elif name == "--all":
-                stage_all = True
-            elif abbreviates(name, COMMIT_MESSAGE_ELSEWHERE, 4):
-                problems.append(MESSAGE_ELSEWHERE)
-        elif arg.startswith("-") and len(arg) > 1:
-            problem, takes_value = _short_commit_options(arg)
-            problems += [problem] if problem else []
-            stages, flag, attached, edits = _commit_group(arg)
-            stage_all = stage_all or stages
-            problems += [MESSAGE_ELSEWHERE] if edits or flag in tuple("FCct") else []
-            if flag:
-                value = attached if attached is not None else (args[i] if i < len(args) else "")
-                i += 0 if attached is not None else 1
-                messages += [value] if flag == "m" else []
+            messages += [value] if name == "--message" else []
+            stage_all = stage_all or name == "--all"
+        elif arg.startswith("-") and len(arg) > 1 and arg != "--":
+            for pos in range(1, len(arg)):  # a group of short options, such as -am, or -mfix with its value
+                flag, rest = arg[pos], arg[pos + 1 :]
+                if flag not in COMMIT_SHORT:
+                    problems.append(_commit_refusal("-" + flag))
+                    i += 1 if flag in COMMIT_VALUE_FLAGS and not rest else 0
+                    break
+                stage_all = stage_all or flag == "a"
+                if COMMIT_SHORT[flag]:  # -m: the rest of the group, or the next word
+                    messages.append(rest or (args[i] if i < len(args) else ""))
+                    i += 0 if rest else 1
+                    break
         else:
-            problems.append(ONLY_THE_INDEX)  # a path
+            problems.append(ONLY_THE_INDEX)  # a path, or `--` before paths
+            if arg == "--":
+                break
     return messages, stage_all, list(dict.fromkeys(problems))
 
 
-def _commit_group(arg: str) -> tuple[bool, str, str | None, bool]:
-    """A group of git commit's short options, such as -am: whether it holds -a, the option in it that takes a value
-    (or ""), that value when it is attached, as in -mfix, and whether it holds -e."""
-    stages = edits = False
-    for pos in range(1, len(arg)):
-        flag, rest = arg[pos], arg[pos + 1 :]
-        stages = stages or flag == "a"
-        edits = edits or flag == "e"
-        if flag in COMMIT_VALUE_FLAGS:
-            return stages, flag, rest or None, edits
-        if flag in "uS":  # an optional value, only ever attached
-            break
-    return stages, "", None, edits
-
-
-def _long_commit_option(arg: str) -> tuple[str | None, bool]:
-    """One long option of git commit: (what's wrong with it, whether the next word is its value)."""
-    name = arg.partition("=")[0]
-    takes_value = "=" not in arg and abbreviates(name, COMMIT_LONG_WITH_VALUE)
-    if len(name) >= len("--no-veri") and "--no-verify".startswith(name):
-        return NO_VERIFY, takes_value
-    if len(name) >= len("--am") and "--amend".startswith(name):
-        return AMEND, takes_value
-    if abbreviates(name, COMMIT_PICKS):
-        return ONLY_THE_INDEX, takes_value
-    if abbreviates(name, COMMIT_OWN_SUBJECT):
-        return OWN_SUBJECT, takes_value
-    return None, takes_value
-
-
-def _short_commit_options(arg: str) -> tuple[str | None, bool]:
-    """A group of short options of git commit, such as -anm: (what's wrong with it, whether the next word is the value
-    of its last option)."""
-    for pos in range(1, len(arg)):
-        if arg[pos] == "n":
-            return NO_VERIFY, False
-        if arg[pos] in COMMIT_SHORT_PICKS:
-            return ONLY_THE_INDEX, False
-        if arg[pos] in COMMIT_VALUE_FLAGS:
-            return None, pos == len(arg) - 1
-        if arg[pos] in "uS":  # an optional value, only ever attached
-            return None, False
-    return None, False
+def _commit_refusal(option: str) -> str:
+    """Why a commit may not take an option outside COMMIT_LONG and COMMIT_SHORT: the reason of the ones that skip the
+    hooks, amend or commit other content or another subject, and else that it isn't listed."""
+    if option == "-n" or (len(option) >= len("--no-veri") and "--no-verify".startswith(option)):
+        return NO_VERIFY
+    if len(option) >= len("--am") and "--amend".startswith(option):
+        return AMEND
+    if option in ("-o", "-i", "-p") or abbreviates(option, COMMIT_PICKS):
+        return ONLY_THE_INDEX
+    if abbreviates(option, COMMIT_OWN_SUBJECT):
+        return OWN_SUBJECT
+    if option in ("-F", "-C", "-c", "-t", "-e") or abbreviates(option, COMMIT_MESSAGE_ELSEWHERE, 4):
+        return MESSAGE_ELSEWHERE
+    return COMMIT_OPTION.format(option=option)
 
 
 # --- the project's environment ---------------------------------------------------------------

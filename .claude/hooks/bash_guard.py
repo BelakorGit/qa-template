@@ -36,6 +36,7 @@ from _lib import (
     abbreviates,
     argv,
     branch,
+    commit_as_written,
     commit_flag_problems,
     commit_form,
     decide,
@@ -60,9 +61,10 @@ SHELL = re.compile(r"^(?:\S*/)?(?:ba|z|da|k)?sh$")
 # The third round of the phase 0 gate found that a `<<` the scanner took for a heredoc hid every later line, so a
 # heredoc that never closes is refused rather than read as text to the end.
 UNCLOSED_HEREDOC = (
-    "A heredoc in this command never gets its delimiter line, or has a line that starts with its delimiter and holds "
-    "a `)` or a backquote, where bash may end it too, so the guard can't tell where its text ends and the commands "
-    "after it begin. End each heredoc with its delimiter alone on a line, or write the file with Write."
+    "A heredoc in this command never gets its delimiter line, has a delimiter other than a plain name such as EOF, "
+    "'EOF' or \"EOF\", or has a line that starts with its delimiter and holds a `)`, where bash may end it inside "
+    "$(...), so the guard can't tell where its text ends and the commands after it begin. End each heredoc with its "
+    "delimiter alone on a line, or write the file with Write."
 )
 QUOTED_HINT = (
     " This guard also matches quoted text, such as a search pattern. If you were only searching, "
@@ -134,10 +136,13 @@ def secret_file(command: str, depth: int = 0) -> str | None:
             for word in words(head):
                 for part in re.split(r"[=:]", word):
                     path = part.strip("$()'\"`<>;,").removeprefix("./")
-                    if any(re.search(rx, path) for rx in rules["secret_files"]) and not any(
-                        re.search(rx, path) for rx in rules["secret_files_allow"]
-                    ):
-                        return path
+                    # also after a short option's letters, as in `grep -f.env.local x`, which the fifth round found
+                    tails = [path[k:] for k in range(2, len(path))] if re.match(r"-[A-Za-z]", path) else []
+                    for candidate in (path, *tails):
+                        if any(re.search(rx, candidate) for rx in rules["secret_files"]) and not any(
+                            re.search(rx, candidate) for rx in rules["secret_files_allow"]
+                        ):
+                            return candidate
             for code in inner_shell_code(head, body):
                 if depth < 3 and (hit := secret_file(code, depth + 1)):
                     return hit
@@ -172,11 +177,19 @@ def unreadable_heredoc(command: str, depth: int = 0) -> bool:
         return True
     if depth >= NESTING:
         return False
-    codes: list[str] = []
-    for code in substitutions(command):  # arithmetic, as in $((1 << x)), is no code, but a $(...) in it is
-        codes += substitutions(code) if arithmetic(code) else [code]
-    codes += [code for head, body, _ in split_shell(command)[0] for code in inner_shell_code(head, body)]
+    parsed = split_shell(command)[0]  # the heads, where a heredoc's text is left out: a quoted one runs nothing
+    codes = [code for head, _body, _ in parsed for code in substitution_codes(head)]
+    codes += [code for head, body, _ in parsed for code in inner_shell_code(head, body)]
     return any(unreadable_heredoc(code, depth + 1) for code in codes)
+
+
+def substitution_codes(text: str) -> list[str]:
+    """The code of each substitution in the text (substitutions), where arithmetic, as in $((1 << x)), is no code, but
+    a $(...) in it is, as in $(( $(wc -l < f) + 1 ))."""
+    codes: list[str] = []
+    for code in substitutions(text):
+        codes += substitution_codes(code) if arithmetic(code) else [code]
+    return codes
 
 
 def arithmetic(code: str) -> bool:
@@ -625,7 +638,12 @@ def command_word(said: list[str]) -> tuple[str, list[str]]:
     return "", []
 
 
-GIT_BY_NAME = "Run git by its name, not through a variable: the guard and the commit gate know a git command by it."
+PROGRAM_BY_NAME = (
+    'Run a program, and git\'s subcommand, by name: not through a variable, $(...), backquotes, "$@", xargs or an '
+    "alias, which the guard and the commit gate can't read, so a `$GIT commit` never reaches the gate (ADR 0028)."
+)
+# Programs that run the command in their words; `command`, `builtin`, `exec`, `nohup` and `time` are LEADING_WORDS
+WRAPPERS = frozenset(("env", "nice", "timeout", "stdbuf", "setsid", "sudo", "doas", "ionice", "taskset", "flock"))
 NESTED_TOO_DEEP = "The guard reads $(...) only three deep, and this one goes deeper. Split the command up."
 XARGS_WRITES = "xargs hands a write command paths the guard can't see. Name the paths in the command instead."
 
@@ -846,6 +864,21 @@ def discard_problem(call: GitCall, args: list[str] | None = None) -> str | None:
     return None
 
 
+def hidden_program(head: str) -> bool:
+    """Whether a command runs a program the guard can't name: one given by a variable or a substitution, also after a
+    wrapper such as env or timeout, git fed its words by xargs, or an alias for git."""
+    said = words(head)
+    program, args = command_word(said)
+    if re.search(r"[$`]", program):
+        return True
+    if program in WRAPPERS and any(re.search(r"[$`]", word) and not ASSIGNMENT.match(word) for word in args):
+        return True
+    fed = XARGS.search(head)
+    if fed and re.search(r"(?<![\w./-])git(?![\w.-])", fed.group(1)):
+        return True
+    return program == "alias" and re.search(r"(?<![\w./-])git(?![\w.-])", head) is not None
+
+
 def git_problem(command: str, depth: int = 0) -> str | None:
     """Why a git command in this command may not run, read from the words the shell would pass to git.
 
@@ -858,19 +891,18 @@ def git_problem(command: str, depth: int = 0) -> str | None:
     for group in pipelines(split_shell(command)[0]):
         text = "\n".join(head + "\n" + body for head, body, _ in group)
         for k, (head, body, _) in enumerate(group):
-            for code in (*inner_shell_code(head, body), *substitutions(head)):
+            for code in (*inner_shell_code(head, body), *substitution_codes(head)):
                 if depth < 3 and (problem := git_problem(code, depth + 1)):
                     return problem
             if runs_code(head, body, k > 0) and COMMIT_IN_CODE.search(text):
                 return COMMIT_PLAINLY
             if runs_code(head, body, k > 0) and HOOK_IN_CODE.search(text):
                 return HOOK_SETTINGS
-            program, _ = command_word(words(head))
-            if "$" in program and "git" in spellings(program, known):
-                return GIT_BY_NAME  # the fourth round of the phase 0 gate: `g=git; $g commit -n` was no commit to it
+            if hidden_program(head):  # the fourth and fifth rounds: `$GIT commit -n` was no commit to the gate
+                return PROGRAM_BY_NAME
             for call in git_calls(head):
-                if call.sub != "commit" and "commit" in spellings(call.sub, known):
-                    return COMMIT_AS_WRITTEN  # `c=commit; git $c -n` was no commit either
+                if re.search(r"[$`]", call.sub):
+                    return PROGRAM_BY_NAME  # `c=commit; git $c -n`, or `git "$@"` in a function
                 if call.sub.startswith("!"):  # a shell alias: its code runs as a command of its own
                     if depth < 3 and (problem := git_problem(call.sub[1:], depth + 1)):
                         return problem
@@ -894,7 +926,7 @@ def git_problem(command: str, depth: int = 0) -> str | None:
                     said = commit_form(command)  # the one form the commit gate reads the same way (ADR 0028)
                     if said is None or said[:2] != ["git", "commit"]:
                         return COMMIT_FORM
-                    if not re.match(r"\s*git commit(?:[ \t]|$)", command):
+                    if not commit_as_written(command):
                         return COMMIT_AS_WRITTEN  # the gate's hook fires on the text `git commit`
                     if problems := commit_flag_problems(said[2:]):
                         return problems[0]
@@ -983,9 +1015,6 @@ def on_the_list(said: list[str], allowed: list[str]) -> bool:
     return False
 
 
-FIND_WRITES = frozenset(("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"))
-
-
 def writes_from_words(commands: list[list[str]]) -> str | None:
     """What in a read-only agent's commands writes a file or runs another program, read from the words each program
     gets (plain_commands), so quotes or a shortened option hide nothing: the options that write, and pytest doing more
@@ -1014,9 +1043,7 @@ def writing_option(name: str, args: list[str], arg: str) -> str | None:
     group = re.match(r"-([a-zA-Z0-9]*)", arg)
     letters = group.group(1) if group and not arg.startswith("--") else ""
     found = None
-    if name == "find" and arg in FIND_WRITES:
-        found = arg
-    elif name == "git" and (arg.startswith("--output") or abbreviates(arg, ("--output",), 4)):
+    if name == "git" and (arg.startswith("--output") or abbreviates(arg, ("--output",), 4)):
         found = arg  # git diff, log and show
     elif name == "git" and "grep" in args and ("O" in letters or abbreviates(arg, ("--open-files-in-pager",), 4)):
         found = arg  # opens the files in a pager program, which may be any command
@@ -1028,8 +1055,8 @@ def writing_option(name: str, args: list[str], arg: str) -> str | None:
         found = arg  # tree's -R writes 00Tree.html into each folder
     elif name == "rg" and arg.partition("=")[0] in ("--pre", "--hostname-bin"):
         found = arg  # runs a program
-    elif name == "gh" and (arg.partition("=")[0] == "--web" or "w" in letters):
-        found = arg  # opens a browser, the fourth round of the phase 0 gate found
+    elif name == "gh" and "view" in args[:2] and (arg.partition("=")[0] == "--web" or "w" in letters):
+        found = arg  # opens a browser (the fourth round); in `gh run list`, -w is --workflow (the fifth)
     return f"`{found}`, which writes a file or runs another program" if found else None
 
 
@@ -1081,8 +1108,6 @@ def pytest_problem(args: list[str]) -> str | None:
     for arg in args:
         if arg.startswith("@"):
             return f"`{arg}`, which reads more options from a file"
-        if arg.startswith("---"):
-            return f"`{arg}`, which pytest may read as an option of its own"
     for k, arg in enumerate(args):
         plugin = args[k + 1] if arg == "-p" and k + 1 < len(args) else arg[2:] if arg.startswith("-p") else None
         if plugin is not None and not plugin.strip().removeprefix("=").startswith("no:"):
@@ -1095,8 +1120,6 @@ def pytest_problem(args: list[str]) -> str | None:
         i += 1
         if arg == "--":
             break  # paths from here on
-        if arg.startswith("@"):
-            return f"`{arg}`, which reads more options from a file"
         if not arg.startswith("-") or arg == "-":
             continue  # a path or node id
         name, equals, _value = arg.partition("=")

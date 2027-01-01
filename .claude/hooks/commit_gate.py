@@ -28,6 +28,7 @@ from _lib import (
     change_hash,
     changed_files,
     changed_since_red,
+    commit_as_written,
     commit_form,
     decide,
     file_at,
@@ -67,7 +68,7 @@ def parse_commit(segment: str) -> tuple[str | None, bool, list[str]]:
     argv = commit_form(segment)
     if argv is None:
         return None, False, [COMMIT_FORM]
-    if not re.match(r"git commit(?:[ \t]|$)", segment.strip()):
+    if not commit_as_written(segment):
         return None, False, [COMMIT_AS_WRITTEN]
     # The options, read by the one function the guard uses too: the fourth round found the gate's own loop taking
     # the `-a` of `--trailer -a` for --all
@@ -237,15 +238,18 @@ def main() -> None:
         problems = gate(sys.argv[2], [])
         print("commit gate: pass" if not problems else "commit gate: refused\n- " + "\n- ".join(problems))
         sys.exit(1 if problems else 0)
-    command = join_continuations((read_event().get("tool_input") or {}).get("command", ""))
+    raw = (read_event().get("tool_input") or {}).get("command", "")
+    parts = [head for head, _body, _sep in split_shell(join_continuations(raw))[0]]
     staged_by_command = False
-    for part in (head for head, _body, _sep in split_shell(command)[0]):
+    for part in parts:
         # bash_guard refuses a commit with anything else in its command, an add inside `sh -c` or an alias too;
         # this says what to do instead when the add comes first, as it usually does.
         if any(call.sub in ("add", "stage") for call in git_calls(part)):
             staged_by_command = True
         if runs_commit(part):  # git's words, not text that only mentions git and commit
-            message, stage_all, cmd_problems = parse_commit(part)
+            # The commit as written, as bash_guard reads it: the fifth round of the phase 0 gate found that joining
+            # lines first took the backslash at a message line's end out, where git keeps it
+            message, stage_all, cmd_problems = parse_commit(raw if len(parts) == 1 else part)
             problems = gate(message, cmd_problems, stage_all, staged_by_command)
             if problems:
                 decide("deny", "Commit gate refused:\n- " + "\n- ".join(problems))

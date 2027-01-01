@@ -99,7 +99,8 @@ inline_code = ['\bpython(3(\.\d+)?)?\b[^|;&]*\s(-c\b|-(\s|$)|<<)', '\b(perl|ruby
 # A bare interpreter (no script file) runs the code a heredoc or a pipe feeds it.
 interpreters = '(\S*/)?(python(3(\.\d+)?)?|perl|ruby|node|deno|bun|(ba|z|da|k)?sh)'
 # Credential files no command may read. The sandbox enforces Read(./.env) but not the
-# Read(./.env.*) glob on Linux, so the guard names them. Checked on each word of a command.
+# Read(./.env.*) glob on Linux, so the guard names them. Checked on each word of a command, also after a short
+# option's letters, as in `grep -f.env.local` (the fifth round of the phase 0 gate).
 secret_files = ['(^|/)\.env(\.[\w*?\[\]-]+|\*)*$', '^secrets(/|$)']
 secret_files_allow = ['(^|/)\.env\.(example|sample|template)$']
 # The same files named inside interpreter code
@@ -107,9 +108,10 @@ secret_text = '(?<![\w.-])\.env(\.(?!example\b|sample\b|template\b)[\w-]+)*(?![\
 # What the read-only subagents may run
 # Matched against a command's words joined by single spaces (bash_guard.py, on_the_list): `(?=\s|$)` ends a name where
 # its word ends, as `\b` would also end it before a `'`, a `=` or a `.` (the fourth round of the phase 0 gate found
-# `git diff'tool'` and `ls=1 rm` on the list). pytest_problem then keeps `uv run pytest` to collecting.
+# `git diff'tool'` and `ls=1 rm` on the list). pytest_problem then keeps `uv run pytest` to collecting. No find: in
+# Claude Code's shell it can be bfs, whose -rm deletes (the fifth round), and Glob finds files.
 readonly_allow = ['^git\s+(diff|log|show|status|blame|ls-files|ls-tree|rev-parse|rev-list|merge-base|cat-file|grep)(?=\s|$)',
-                  '^(ls|cat|head|tail|wc|grep|rg|find|tree|stat|file|sort|uniq|cut|diff|echo)(?=\s|$)',
+                  '^(ls|cat|head|tail|wc|grep|rg|tree|stat|file|sort|uniq|cut|diff|echo)(?=\s|$)',
                   '^cd(?=\s|$)', '^python3\s+\.claude/hooks/checks\.py\s+(reviewers|next|records)(?=\s|$)',
                   '^uv\s+run\s+pytest(?=\s|$)']
 # One recipe per command: just runs every recipe a command names, so `just check fix` would also run `fix`, which
@@ -118,11 +120,11 @@ verifier_allow = ['^just\s+(verify(\s+(red|green))?|check(-fast|-kit|-product)?|
                   '^gh\s+run\s+(view|list)(?=\s|$)',
                   '^git\s+(status|diff|log)(?=\s|$)', '^(cat|head|tail|grep|ls)(?=\s|$)']
 # What writes a file or runs another program from an allowed command, at a first, quick look over the raw command:
-# find's -delete, -exec, -ok, -fprint and -fls, a redirection other than to /dev/null, tee and sed -i. The plain form
-# of ADR 0028 comes first, so no substitution, variable or pattern reaches here, and bash_guard.py (writes_from_words)
-# then reads the words each program gets: --output (git and sort), sort -o, uniq with an output file, tree -o and -R,
-# file -C, ripgrep's --pre and --hostname-bin, git grep's pager, sort's --compress-program and pytest's options.
-readonly_forbid = '''(\s-delete\b|\s-exec(dir)?\b|\s-ok(dir)?\b|\s-fprint|\s-fls\b|(?<![<>&\d])>{1,2}(?![ \t]*/dev/null\b)|\btee\b|\bsed\b.*\s(-[a-zA-Z]*i|--i))'''
+# a redirection other than to /dev/null, tee and sed -i. The plain form of ADR 0028 comes first, so no substitution,
+# variable or pattern reaches here, and bash_guard.py (writes_from_words) then reads the words each program gets:
+# --output (git and sort), sort -o, uniq with an output file, tree -o and -R, file -C, ripgrep's --pre and
+# --hostname-bin, git grep's pager, sort's --compress-program, gh run view --web and pytest's options.
+readonly_forbid = '''((?<![<>&\d])>{1,2}(?![ \t]*/dev/null\b)|\btee\b|\bsed\b.*\s(-[a-zA-Z]*i|--i))'''
 # git subcommands that make or rewrite commits without the pre-commit hook or the commit gate. bash_guard refuses
 # them however they're spelled, also through an alias; each task is one new commit through the gate.
 git_refused = ["am", "cherry-pick", "commit-tree", "fast-import", "filter-branch", "rebase", "revert"]

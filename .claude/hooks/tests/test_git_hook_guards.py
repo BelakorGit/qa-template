@@ -74,10 +74,11 @@ AROUND_THE_HOOKS = {
     ),
     "n-in-a-group": (
         "git commit -anm 'x [P1-01]'",
-        ["git commit -am 'x [P1-01]'", "git commit -uno -m 'x [P1-01]'"],
+        ["git commit -am 'x [P1-01]'", "git commit -sqm 'x [P1-01]'"],
     ),
-    "no-veri": ("git commit --no-veri -m 'x [P1-01]'", ["git commit --no-verbose -m 'x [P1-01]'"]),
-    "no-verif": ("git commit --no-verif -m 'x [P1-01]'", ["git commit --verbose -m 'x [P1-01]'"]),
+    # A commit takes only the options it lists since the fifth round, so the neighbours use listed ones.
+    "no-veri": ("git commit --no-veri -m 'x [P1-01]'", ["git commit --signoff -m 'x [P1-01]'"]),
+    "no-verif": ("git commit --no-verif -m 'x [P1-01]'", ["git commit --quiet -m 'x [P1-01]'"]),
     # A git option before commit is refused on its own now (test_git_commands.py), so the neighbours run other commands.
     "hooks-path-in-lower-case": (
         "git -c core.hookspath=/x/hooks commit -m 'x [P1-01]'",
