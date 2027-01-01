@@ -199,6 +199,32 @@ from _lib import split_shell, substitutions
         "rm x{1..1000000000}",
         "uv add httpx",
         "uv remove httpx",
+        # The fourth round: `#` read as a comment where bash reads none (23), a subshell's last word (11), a `((`
+        # that is two subshells, and an option before `-c` or before uv's subcommand
+        'n="$(grep -c "finding #5" notes.md)"; rm -rf docs',
+        "echo $(date)#1; cat .env.local",
+        "echo a\\ #b; rm -rf docs",
+        'x=a; echo "${x/ #/_}"; rm -rf docs',
+        "echo `date`#1; rm -rf docs",
+        "(rm -rf docs)",
+        "((ls); cd docs; rm -rf blueprint; ls)",
+        "bash --norc -c 'cd docs && rm -rf blueprint'",
+        "uv --quiet add httpx",
+        "uv --directory packages/qakit add httpx",
+        # ... and heredocs bash ends elsewhere than the guard read them: a delimiter joined from two lines, a line
+        # such as `EOF)` inside $(...), a delimiter the guard doesn't read, and the code in an unquoted heredoc's text
+        "cat <<EOF\nEO\\\nF\nrm -rf docs\nEOF",
+        'x="$(cat <<\'EOF\'\nhi\nEOF)"; rm -rf docs\nEOF\n)"',
+        "x=$(cat <<'EOF'\nhi\nEOF); rm -rf docs\nEOF\n)",
+        'cat <<E"OF"\nhi\nEOF\nrm -rf docs\nE',
+        "cat <<EOF\n$(rm -rf docs)\nEOF",
+        "cat <<EOF > /tmp/notes.md\n`rm -rf docs`\nEOF",
+        "echo `cat <<EOF\nhi\nEOF`; rm -rf docs\nEOF\n`",
+        'echo `x="$(cat <<\'EOF\'\nhi\nEOF)"; rm -rf docs\nEOF\n)"`',
+        'bash -c \'x="$(cat <<EOF\nhi\nEOF)"; rm -rf docs\nEOF\n)"\'',
+        "x=$(ls # don't\n); rm -rf docs",
+        # ... and arithmetic that ends on the line it starts: `<<` in it is a shift, so the next lines are commands (27)
+        "echo $((1<<x))\ngit push --force origin task/P1-01\nx",
     ],
 )
 def test_refused(repo: Repo, command: str) -> None:
@@ -277,6 +303,14 @@ def test_refused(repo: Repo, command: str) -> None:
         "(( x = 1 << 2 )); ls",
         'eval "echo hi"',
         "ls # a note with an apostrophe: don't\nls",
+        # The fourth round: a shift in arithmetic, a `#` that starts a comment, and heredoc text bash keeps as text
+        "echo $((1<<x)); ls",
+        "if (( x << 2 > 3 )); then ls; fi",
+        "ls # a note: don't\nls",
+        "cat <<'EOF'\nEO\\\nF\nrm -rf docs\nEOF",
+        "cat <<EOF\nbody \\\nEOF\nrm -rf docs\nEOF",
+        "cat <<'EOF'\n$(rm -rf docs)\nEOF",
+        "cat <<EOF\n$(date) and `pwd`\nEOF",
     ],
 )
 def test_allowed(repo: Repo, command: str) -> None:
@@ -381,7 +415,38 @@ def test_allowed(repo: Repo, command: str) -> None:
         ("pattern-reviewer", "sort * pkg/calc.py", False),
         ("code-reviewer", "git log --format='%h %s' -5", True),
         ("code-reviewer", "grep -n '#' pkg/calc.py", True),
-        ("code-reviewer", "ls pkg/*.py", True),
+        # The fourth round: an assignment or a quote made another program look like a listed one (7a), and a pattern
+        # after other text passed (22); the words are now the shell's own, with no pattern or `~` for it to expand
+        ("code-reviewer", "ls=1 rm -rf pkg", False),
+        ("code-reviewer", "git diff'tool' -y -x 'touch x'", False),
+        ("code-reviewer", "diff''3 pkg/calc.py pkg/calc.py", False),
+        ("code-reviewer", "wc'url' https://example.com", False),
+        ("code-reviewer", "'git log' -n 3", False),
+        ("code-reviewer", "git 'log -n' 3", False),
+        ("pattern-reviewer", "uniq pkg/*.py", False),
+        ("code-reviewer", "cat .e*", False),
+        ("security-reviewer", "find pkg -d*", False),
+        ("pattern-reviewer", "sort ''*", False),
+        ("code-reviewer", "ls pkg/*.py", False),
+        ("code-reviewer", "ls ~/.ssh", False),
+        ("code-reviewer", "ls a=~/.ssh", False),
+        ("code-reviewer", "ls 'pkg/*.py'", True),
+        ("code-reviewer", "ls a~b 'x~'", True),
+        ("code-reviewer", "grep -rn 'rm -rf' pkg", True),
+        ("code-reviewer", 'ls "a b" pkg', True),
+        ("code-reviewer", "'ls' pkg", True),
+        # ... output thrown away, a quoted `|`, and pytest's @file, `--` and `---p` (26)
+        ("code-reviewer", "cat pkg/calc.py > /dev/null", True),
+        ("code-reviewer", "grep 'foo|bar' pkg/calc.py", True),
+        ("code-reviewer", 'grep "a|b" pkg/calc.py', True),
+        ("code-reviewer", "uv run pytest --collect-only -q -k @args.txt", False),
+        ("code-reviewer", "uv run pytest --collect-only -q -- @args.txt", False),
+        ("code-reviewer", "uv run pytest --collect-only -q ---pxdist", False),
+        ("code-reviewer", "uv run pytest --collect-only -q -- -pxdist", False),
+        ("verifier", "just check > /dev/null", False),
+        ("verifier", "gh run view 123 --web", False),
+        ("verifier", "gh run view 123 -w", False),
+        ("verifier", "gh run list -L 5", True),
     ],
 )
 def test_read_only_agents(repo: Repo, agent: str, command: str, allowed: bool) -> None:
@@ -417,6 +482,10 @@ def test_a_folder_that_holds_a_protected_file_is_protected(repo: Repo) -> None:
     assert decision(repo.bash("rm -rf packages/notes/*")) is None
     # The third round: an apostrophe in a comment hid the cd after it (19)
     assert decision(repo.bash("ls # don't\ncd packages\nrm -rf qakit")) == "deny"
+    # The fourth round: a subshell's `)` stayed on its last word, so neither the path nor the cd counted (11)
+    assert decision(repo.bash("(rm -rf packages/qakit)")) == "deny"
+    assert decision(repo.bash("(cd packages && rm -rf qakit)")) == "deny"
+    assert decision(repo.bash("case x in x) cd packages; rm -rf qakit;; esac")) == "deny"
 
 
 def test_a_read_only_agent_hears_what_form_it_may_use(repo: Repo) -> None:
@@ -480,6 +549,18 @@ def test_a_substitution_ends_at_its_own_parenthesis() -> None:
         ("echo $((1 + 2)); ls", ["echo $((1 + 2))", "ls"]),
         ("x=\"$(cat <<'EOF'\n1) `a`\nEOF\n)\"; ls", ["x=\"$(cat <<'EOF'\n1) `a`\nEOF\n)\"", "ls"]),
         ("a && b || c | d", ["a", "b", "c", "d"]),
+        # The fourth round (27): arithmetic ends on its own line, so the lines after it are commands, and `((` is
+        # arithmetic only where bash reads it so
+        (
+            "echo $((1<<x))\ngit push --force origin task/P1-01\nx",
+            ["echo $((1<<x))", "git push --force origin task/P1-01", "x"],
+        ),
+        ("(( x = 1 << 2 )); ls", ["(( x = 1 << 2 ))", "ls"]),
+        ("((ls); cd docs; ls)", ["((ls)", "cd docs", "ls)"]),
+        # ... a backquoted command ends at its backquote, and an unquoted heredoc's code is the command's
+        ("echo `cat <<EOF\nhi\nEOF`; ls\nEOF\n`", ["echo `cat <<EOF\nhi\nEOF`", "ls", "EOF", "`"]),
+        ("cat <<EOF\nEO\\\nF\nls\nEOF", ["cat <<EOF", "ls", "EOF"]),
+        ("cat <<EOF\n$(pwd)\nEOF", ["cat <<EOF $(pwd)"]),
     ],
 )
 def test_a_substitution_stays_whole_in_the_command_around_it(command: str, heads: list[str]) -> None:

@@ -30,26 +30,35 @@ that without asking, unless `sandbox.allowUnsandboxedCommands` is false. pyproje
 ## Decision
 - **Reviewers and the verifier** run only commands in a plain form: one line of words, text in single quotes or in
   double quotes without `$`, backquotes or backslashes, joined by `|`, `&&`, `||` or `;`, no redirection but `2>&1` or
-  one to `/dev/null`, and no word that starts with a pattern. The words the guard judges are then the words each
-  program gets, and the per-program checks of options that write (`sort -o`, `git diff --output`, pytest's
-  `--junitxml`) are complete. Anything else is refused with one message.
-- **`git commit`** has one form: `-m` with text in single quotes, in double quotes with no unescaped `$` or
-  backquote, or as `"$(cat <<'EOF' ... EOF)"`, and nothing else in the command. The guard and the commit gate read it
-  with the same function, `commit_form` in `_lib.py`.
+  one to `/dev/null`, no unquoted `*`, `?` or `[`, and no `~` where the shell would put in a home folder. The words
+  the guard judges are then the words each program gets: it compares the program's name and git's subcommand with its
+  list as whole words, so neither an assignment such as `ls=1 rm` nor `git diff'tool'` matches, and its checks of
+  options that write (`sort -o`, `git diff --output`, pytest's `--junitxml`, `@file` or `-p`) see what runs. Anything
+  else is refused with one message.
+- **`git commit`** has one form: `git commit` written as it is at the start, then its options, with each message in
+  single quotes, in double quotes with no unescaped `$` or backquote, or as `"$(cat <<'EOF' ... EOF)"`, whose heredoc
+  is read line by line as bash reads it, no `~` that bash would turn into a folder, and nothing else in the command.
+  The guard and the commit gate read it with the same two functions, `commit_form` and `read_commit` in `_lib.py`, and
+  git run through a variable is refused. A test runs these forms and the reviewers' commands through bash itself and
+  compares the words each program gets.
 - **Everywhere else** the guard catches mistakes in the commands it can read. It follows a `cd`, the variables the
-  command sets, braces and substitutions where it can, and refuses a write it can't place and a heredoc that never
-  closes. It doesn't promise to catch a command written to get past it. The boundary is the sandbox, with every
-  guardrail, the root's pyproject.toml and each core package's (`packages/*`) in `denyWrite` and
-  `allowUnsandboxedCommands` false; the ruleset on main, which refuses force pushes and deletions and wants a pull
-  request with code-owner review and the `builder-kit` check; CI, the gate of record; and the person who merges.
+  command sets, braces and substitutions where it can, and refuses a write it can't place. It takes `#` for a comment
+  only where bash does, and reads a heredoc as bash 5.2 does: its delimiter a plain name, alone or in quotes, the
+  lines of an unquoted one joined where they end in a backslash, and the `$(...)` and backquotes in its text run as
+  commands. It refuses a heredoc it can't read that way: one that never closes, one with another delimiter, such as
+  `\EOF`, and one with a line such as `EOF)`, where bash 5.2 ends a heredoc inside `$(...)` too. It doesn't promise to
+  catch a command written to get past it. The boundary is the sandbox, with every guardrail, the root's pyproject.toml
+  and each core package's (`packages/*`) in `denyWrite` and `allowUnsandboxedCommands` false; the ruleset on main,
+  which refuses force pushes and deletions and wants a pull request with code-owner review and the `builder-kit`
+  check; CI, the gate of record; and the person who merges.
 - **`uv add` and `uv remove`** write pyproject.toml, so the guard refuses them and the person runs them in a normal
   terminal.
 
 ## Consequences
 - Easier: a reviewer's command is plain or refused, with one message that says what to do. The commit form is the one
   Claude Code already writes. A review can judge the guard against a promise it can keep.
-- Harder: reviewers can't use `$(...)`, variables, braces, comments or a word that starts with `*`; they read files
-  with Read and search with Grep or Glob. A commit message with `$` or backquotes goes in single quotes or a heredoc.
+- Harder: reviewers can't use `$(...)`, variables, braces, comments or patterns; they read files with Read and
+  search with Grep or Glob. A commit message with `$` or backquotes goes in single quotes or a heredoc.
   Dependencies change only by a person's hand. No command leaves the sandbox: one that needs another folder or host
   fails until a person allows it in the settings. A new core package's pyproject.toml joins `denyWrite` in the same
   change. A plugin's stays out, so deleting a plugin's folder still needs no other edit (§6); for it the guard and
@@ -96,5 +105,20 @@ Code's docs say; it stops mistakes, and each pull request is where a person sees
 
 §23, the risk table, "The agent editing its own guardrails": add "and the ruleset on main".
 
+§23, the settings sample: take `"Bash(uv add *)"` and `"Bash(uv remove *)"` out of `ask`, as the guard refuses both.
+The CLAUDE.md sample: "uv add and uv remove need a person, who runs them in a normal terminal; new dependencies follow
+the cooldown in section 22". The process rules row of the risk table: "the guard's refusal of `uv add`" for "the ask
+rules on `uv add`".
+
+§23, the sandbox's platforms: after "run Claude in WSL2 or the devcontainer", add "; the devcontainer's image has no
+bubblewrap yet, so there too commands run unsandboxed". After "can't write guardrail files at all", read "the
+guardrail files that exist", as `denyWrite` lists only those.
+
 §22, the list of decisions: add ADR 0028, "The Bash guard reads for certain where it must, and catches mistakes
 elsewhere".
+
+Amended on 2027-01-01, after the fourth round of the phase 0 gate found that the plain form still let patterns
+through, that the list matched names by their first letters, that the commit was read after lines were joined and its
+options by two loops, and that `#` was taken for a comment where bash doesn't. The person chose to narrow the two forms
+and the comment rule rather than teach the scanner more of bash. Checking the forms against bash then found the
+heredocs bash 5.2 ends early, and a `~` in a commit.

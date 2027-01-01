@@ -86,6 +86,20 @@ REFUSED = {
     # The third round of the phase 0 gate: an unquoted $(cat <<'EOF' ...) hid what it prints from the guard and the gate
     "n-from-an-unquoted-heredoc": "git commit -m 'x [P1-01]' $(cat <<'EOF'\n-n\nEOF\n)",
     "a-path-from-an-unquoted-heredoc": "git commit -m 'x [P1-01]' $(cat <<'EOF'\npkg/calc.py\nEOF\n)",
+    # The fourth round: the gate's hook runs only on `git commit` as written (its `if`), so these ran without the
+    # gate (25); a backslash at a message line's end hid the delimiter from the guard, where bash ends the message
+    # and git gets the -n after it (18); and bash 5.2 ends it at `EOF)` too
+    "commit-through-a-variable": "c=commit; git $c -m 'x [P1-01]'",
+    "git-through-a-variable": "g=git; $g commit -m 'x [P1-01]'",
+    "git-in-quotes": "'git' commit -m 'x [P1-01]'",
+    "commit-in-quotes": "git 'commit' -m 'x [P1-01]'",
+    "commit-in-double-quotes": "git \"commit\" -m 'x [P1-01]'",
+    "two-spaces": "git  commit -m 'x [P1-01]'",
+    "a-tab": "git\tcommit -m 'x [P1-01]'",
+    "a-backslash-before-the-delimiter-line": (
+        "git commit -m \"$(cat <<'EOF'\nx [P1-01]\nbody \\\nEOF\n)\" -n -m \"$(cat <<'EOF'\nEOF\n)\""
+    ),
+    "an-early-delimiter-line": "git commit -m \"$(cat <<'EOF'\nx [P1-01]\nEOF)\" -n -m \"$(cat <<'EOF'\nEOF\n)\"",
 }
 
 ALLOWED = {
@@ -116,6 +130,11 @@ ALLOWED = {
     "a-quoted-heredoc-in-the-message": "git commit -m \"$(cat <<'EOF'\nx [P1-01]\n\nbody\nEOF\n)\"",
     "a-heredoc-message-with-backquotes": "git commit -m \"$(cat <<'EOF'\nx [P1-01]\n\n1) `just check` ran\nEOF\n)\"",
     "a-quote-made-of-three": "git commit -m 'it'\"'\"'s [P1-01]'",
+    # The fourth round: a hash or `&&` in a heredoc message is text, and an option's value is no option
+    "a-hash-and-ands-in-a-heredoc-message": (
+        'git commit -m "$(cat <<\'EOF\'\nx [P1-01]\n\nround #3: "a && b" and it\'s done\nEOF\n)"'
+    ),
+    "a-trailer-whose-value-looks-like-an-option": "git commit --trailer -a -m 'x [P1-01]'",
 }
 
 
@@ -183,6 +202,16 @@ def test_the_gate_refuses_a_commit_of_chosen_paths(ready: Repo) -> None:
         out = ready.gate(command)
         assert decision(out) == "deny", command
         assert "Commit what is staged" in out["hookSpecificOutput"]["permissionDecisionReason"], command
+    assert decision(ready.gate(f"git commit -m {MESSAGE}")) is None
+
+
+def test_the_gate_reads_a_commit_only_as_written(ready: Repo) -> None:
+    """The fourth round of the phase 0 gate: the gate's hook runs only on `git commit` as written, so the guard
+    refuses every other spelling, and the gate refuses one that reaches it anyway."""
+    for command in (f"git  commit -m {MESSAGE}", f"git \\\n  commit -m {MESSAGE}", f"git 'commit' -m {MESSAGE}"):
+        out = ready.gate(command)
+        assert decision(out) == "deny", command
+        assert "as it is at the start of the command" in out["hookSpecificOutput"]["permissionDecisionReason"], command
     assert decision(ready.gate(f"git commit -m {MESSAGE}")) is None
 
 

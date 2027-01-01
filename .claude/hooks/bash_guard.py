@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from _lib import (
+    COMMIT_AS_WRITTEN,
     COMMIT_FORM,
     NESTING,
     OUTPUT_REDIRECT,
@@ -59,8 +60,9 @@ SHELL = re.compile(r"^(?:\S*/)?(?:ba|z|da|k)?sh$")
 # The third round of the phase 0 gate found that a `<<` the scanner took for a heredoc hid every later line, so a
 # heredoc that never closes is refused rather than read as text to the end.
 UNCLOSED_HEREDOC = (
-    "A heredoc in this command never gets its delimiter line, so the guard can't tell where its text ends and the "
-    "commands after it begin. End each heredoc with its delimiter alone on a line, or write the file with Write."
+    "A heredoc in this command never gets its delimiter line, or has a line that starts with its delimiter and holds "
+    "a `)` or a backquote, where bash may end it too, so the guard can't tell where its text ends and the commands "
+    "after it begin. End each heredoc with its delimiter alone on a line, or write the file with Write."
 )
 QUOTED_HINT = (
     " This guard also matches quoted text, such as a search pattern. If you were only searching, "
@@ -153,10 +155,38 @@ def inner_shell_code(head: str, body: str) -> list[str]:
     for k, word in enumerate(argv):
         if SHELL.match(word):
             rest = argv[k + 1 :]
-            code = next((rest[j + 1] for j, flag in enumerate(rest[:-1]) if flag.startswith("-") and "c" in flag), None)
+            # -c in a group of short options, as in -ec; a long option such as --norc is none (the fourth round)
+            code = next(
+                (rest[j + 1] for j, flag in enumerate(rest[:-1]) if re.fullmatch(r"-[a-zA-Z]*c[a-zA-Z]*", flag)), None
+            )
             codes += [code] if code is not None else [body] if body else []
             break
     return codes
+
+
+def unreadable_heredoc(command: str, depth: int = 0) -> bool:
+    """Whether a heredoc of the command, or of code it runs (a $(...) or backquotes, a shell's -c code or heredoc, or
+    eval's words), never gets its delimiter line alone (unclosed_heredoc): a line such as `EOF)`, where bash 5.2 ends
+    a heredoc inside $(...), hid a command inside backquotes or `bash -c` too."""
+    if unclosed_heredoc(command):
+        return True
+    if depth >= NESTING:
+        return False
+    codes: list[str] = []
+    for code in substitutions(command):  # arithmetic, as in $((1 << x)), is no code, but a $(...) in it is
+        codes += substitutions(code) if arithmetic(code) else [code]
+    codes += [code for head, body, _ in split_shell(command)[0] for code in inner_shell_code(head, body)]
+    return any(unreadable_heredoc(code, depth + 1) for code in codes)
+
+
+def arithmetic(code: str) -> bool:
+    """Whether a $(...)'s code is arithmetic, as `(1 << x)` of $((1 << x)) is: one pair of parentheses around it all."""
+    depth = 0
+    for k, c in enumerate(code):
+        depth += {"(": 1, ")": -1}.get(c, 0)
+        if depth == 0:
+            return k > 0 and k == len(code) - 1
+    return False
 
 
 def protected_target(target: str, holds: bool = True) -> bool:
@@ -259,7 +289,7 @@ def folders(parsed: list[Segment], start: frozenset[str] | None = HERE) -> list[
         if at is None:
             continue
         targets = [w for w in said[at + 1 :] if w == "-" or not w.startswith("-")]
-        target = targets[0] if targets else "~"
+        target = closed_word(targets[0]) if targets else "~"  # `(cd packages)` goes to packages
         expanded = os.path.expandvars(os.path.expanduser(target))
         if target == "-" or re.search(r"[$`]", expanded):
             current = None
@@ -576,6 +606,14 @@ def hollow(text: str) -> str:
     return text
 
 
+def closed_word(word: str) -> str:
+    """A word without the `)` that closes a subshell, which stays on the last word: `(rm -rf docs)` gives `docs)`, and
+    the fourth round of the phase 0 gate found it let through."""
+    while word.endswith(")") and word.count(")") > word.count("("):
+        word = word[:-1]
+    return word
+
+
 def command_word(said: list[str]) -> tuple[str, list[str]]:
     """The name of the program a command runs, after keywords such as `then` and assignments such as `X=1`, and the
     words it gets."""
@@ -587,6 +625,7 @@ def command_word(said: list[str]) -> tuple[str, list[str]]:
     return "", []
 
 
+GIT_BY_NAME = "Run git by its name, not through a variable: the guard and the commit gate know a git command by it."
 NESTED_TOO_DEEP = "The guard reads $(...) only three deep, and this one goes deeper. Split the command up."
 XARGS_WRITES = "xargs hands a write command paths the guard can't see. Name the paths in the command instead."
 
@@ -628,7 +667,7 @@ def protected_write(
             fed = XARGS.search(seg)
             if fed and any(re.search(rx, " " + fed.group(1)) for rx in rules["write_commands"]):
                 return XARGS_WRITES
-            said = words(seg)
+            said = [closed_word(word) for word in words(seg)]
             program, args = command_word(said)
             if program in READERS:
                 continue  # only reads what it names, though `grep -rn install docs/*` matches a write command
@@ -826,7 +865,12 @@ def git_problem(command: str, depth: int = 0) -> str | None:
                 return COMMIT_PLAINLY
             if runs_code(head, body, k > 0) and HOOK_IN_CODE.search(text):
                 return HOOK_SETTINGS
+            program, _ = command_word(words(head))
+            if "$" in program and "git" in spellings(program, known):
+                return GIT_BY_NAME  # the fourth round of the phase 0 gate: `g=git; $g commit -n` was no commit to it
             for call in git_calls(head):
+                if call.sub != "commit" and "commit" in spellings(call.sub, known):
+                    return COMMIT_AS_WRITTEN  # `c=commit; git $c -n` was no commit either
                 if call.sub.startswith("!"):  # a shell alias: its code runs as a command of its own
                     if depth < 3 and (problem := git_problem(call.sub[1:], depth + 1)):
                         return problem
@@ -847,10 +891,12 @@ def git_problem(command: str, depth: int = 0) -> str | None:
                 elif call.sub == "commit":
                     if depth or not call.plain or not alone(command):
                         return COMMIT_PLAINLY
-                    form = commit_form(command)  # the one form the commit gate reads the same way (ADR 0028)
-                    if form is None or form[0][:2] != ["git", "commit"]:
+                    said = commit_form(command)  # the one form the commit gate reads the same way (ADR 0028)
+                    if said is None or said[:2] != ["git", "commit"]:
                         return COMMIT_FORM
-                    if problems := commit_flag_problems(form[0][2:]):
+                    if not re.match(r"\s*git commit(?:[ \t]|$)", command):
+                        return COMMIT_AS_WRITTEN  # the gate's hook fires on the text `git commit`
+                    if problems := commit_flag_problems(said[2:]):
                         return problems[0]
     return None
 
@@ -882,63 +928,71 @@ RECIPE_ALONE = (
 
 # A read-only agent's command in a form the guard reads for certain, so the words it judges are the words each program
 # gets: one line of plain words, text in single quotes, or in double quotes without $, backquotes or backslashes,
-# joined by |, &&, || or ;, with no redirection but 2>&1 or one to /dev/null. Three rounds of the phase 0 gate found
-# shell syntax that the guard's scanner misread (comments, $'...', braces, variables, heredocs), and ADR 0028 has these
-# agents refuse it instead.
-PLAIN_WORD = r"""(?:[A-Za-z0-9_./:=@%+,^~*?\[\]-]|'[^'\n]*'|"[^"$`\\\n]*")+"""
+# joined by |, &&, || or ;, with no redirection but 2>&1 or one to /dev/null, and no pattern. Three rounds of the
+# phase 0 gate found shell syntax that the guard's scanner misread (comments, $'...', braces, variables, heredocs), and
+# the fourth a pattern that gave uniq an output file the guard never saw, so ADR 0028 has these agents refuse both.
+PLAIN_WORD = r"""(?:[A-Za-z0-9_./:=@%+,^~-]|'[^'\n]*'|"[^"$`\\\n]*")+"""
 PLAIN_REDIRECT = r"(?:2>&1|[12]?>[ \t]*/dev/null)"
 PLAIN_COMMAND = rf"[ \t]*(?:{PLAIN_WORD}|{PLAIN_REDIRECT})(?:[ \t]+(?:{PLAIN_WORD}|{PLAIN_REDIRECT}))*[ \t]*"
 PLAIN = re.compile(rf"{PLAIN_COMMAND}(?:(?:\|\||&&|\||;){PLAIN_COMMAND})*")
+PLAIN_TOKEN = re.compile(rf"(?P<redirect>{PLAIN_REDIRECT})|(?P<word>{PLAIN_WORD})|(?P<separator>\|\||&&|\||;)")
 QUOTED_TEXT = re.compile(r"'[^']*'|\"[^\"]*\"")
 PLAIN_ONLY = (
     "{agent} runs only commands the guard reads for certain (ADR 0028): one line of words, text in quotes without "
-    "$, backquotes or backslashes, joined by |, &&, || or ;, no redirection but 2>&1 or one to /dev/null, and no "
-    "word that starts with a pattern such as *. Read files with Read and search with Grep or Glob."
+    "$, backquotes or backslashes, joined by |, &&, || or ;, no redirection but 2>&1 or one to /dev/null, no "
+    "unquoted *, ? or [, and no ~ that the shell would turn into a folder. Read files with Read, and search with "
+    "Grep or Glob."
 )
 
 
 def plain(command: str) -> bool:
-    """Whether a read-only agent's command is in the plain form: a word that starts with a pattern could match a file
-    whose name the program takes for an option, so only a pattern after other text, such as tests/*.py, is plain."""
+    """Whether a read-only agent's command is in the plain form: PLAIN, and no `~` at a word's start or after `=` or
+    `:`, where the shell puts in a home folder."""
     if not PLAIN.fullmatch(command):
         return False
-    return re.search(r"(?:^|[ \t;|&])[*?\[]", QUOTED_TEXT.sub("q", command)) is None
+    return re.search(r"(?:^|[ \t;|&=:])~", QUOTED_TEXT.sub("q", command)) is None
 
 
-def readonly_refusal(command: str, allowed: list[str], forbid: str, depth: int = 0) -> str | None:
-    """The first part of the command that a read-only agent may not run: a command off its list, or one that writes,
-    also inside `$(...)`, `<(...)` or backquotes, which run as commands of their own (the phase 0 gate found that
-    they, a single `&` and `git diff --output=` got past the list)."""
-    for seg in segments(command):
-        if re.search(forbid, seg) or not any(re.search(rx, seg) for rx in allowed):
-            return seg
-    for code in substitutions(command):
-        if depth >= NESTING:
-            return code
-        if found := readonly_refusal(code, allowed, forbid, depth + 1):
-            return found
-    return None
+def plain_commands(command: str) -> list[list[str]]:
+    """The words of each command of a plain command, as the program gets them: the quotes taken out, the redirections
+    to /dev/null left out. With no expansion in the plain form, these are exactly the shell's words."""
+    found: list[list[str]] = [[]]
+    for token in PLAIN_TOKEN.finditer(command):
+        if token.group("separator"):
+            found.append([])
+        elif word := token.group("word"):
+            found[-1].append(QUOTED_TEXT.sub(lambda quoted: quoted.group(0)[1:-1], word))
+    return [said for said in found if said]
 
 
-# A read-only agent's command may hold no substitution at all: the phase 0 gate's second round found that an
-# apostrophe in a comment, or a quoted `)`, hid a later $(...) from the check of its code.
-SUBSTITUTION = re.compile(r"\$\(|`|[<>]\(")
+def on_the_list(said: list[str], allowed: list[str]) -> bool:
+    """Whether a read-only agent's command, as its words, is on its list in policy.toml: a pattern is matched against
+    the words joined by single spaces, and the words it matches, such as the program and git's subcommand, must hold
+    no space, and the program's no `=`. So an assignment such as `ls=1 rm`, a name such as `git diff'tool'`, which is
+    git difftool, or a quoted `'git log'` matches nothing (the fourth round of the phase 0 gate), while a later word
+    such as `--format='%h %s'` may hold a space."""
+    if not said or "=" in said[0]:
+        return False
+    line = " ".join(said)
+    starts = list(itertools.accumulate((len(word) + 1 for word in said[:-1]), initial=0))
+    for rx in allowed:
+        if found := re.search(rx, line):
+            reached = [word for word, at in zip(said, starts, strict=True) if at < max(found.end(), 1)]
+            if not any(re.search(r"\s", word) for word in reached):
+                return True
+    return False
+
+
 FIND_WRITES = frozenset(("-delete", "-exec", "-execdir", "-ok", "-okdir", "-fprint", "-fprint0", "-fprintf", "-fls"))
 
 
-def writes_from_words(command: str) -> str | None:
-    """What in a read-only agent's command writes a file or runs another program, read from the words the program
-    gets, so quotes, `1>` or a shortened option hide nothing: a substitution, a redirection other than to /dev/null,
-    and the options that write. The second round of the phase 0 gate got `1>`, `&>`, a quoted --output or -delete
-    and `sort --outp=` past the pattern in policy.toml."""
-    if SUBSTITUTION.search(command):
-        return "a $(...), backquote or <(...), which runs a command of its own"
-    for target in redirect_targets(command):
-        if target != "/dev/null":
-            return f"the redirection to {target}"
-    for head, _body, _sep in split_shell(command)[0]:
-        said = argv(shell_words(head))
-        name, args = (said[0].rsplit("/", 1)[-1], said[1:]) if said else ("", [])
+def writes_from_words(commands: list[list[str]]) -> str | None:
+    """What in a read-only agent's commands writes a file or runs another program, read from the words each program
+    gets (plain_commands), so quotes or a shortened option hide nothing: the options that write, and pytest doing more
+    than collecting. The second round of the phase 0 gate got `1>`, `&>`, a quoted --output or -delete and
+    `sort --outp=` past a pattern; the plain form of ADR 0028 now leaves no redirection or substitution to find."""
+    for said in commands:
+        name, args = said[0].rsplit("/", 1)[-1], said[1:]
         if name == "uv":
             if args[:2] != ["run", "pytest"]:
                 return "uv doing more than `uv run pytest`"
@@ -974,6 +1028,8 @@ def writing_option(name: str, args: list[str], arg: str) -> str | None:
         found = arg  # tree's -R writes 00Tree.html into each folder
     elif name == "rg" and arg.partition("=")[0] in ("--pre", "--hostname-bin"):
         found = arg  # runs a program
+    elif name == "gh" and (arg.partition("=")[0] == "--web" or "w" in letters):
+        found = arg  # opens a browser, the fourth round of the phase 0 gate found
     return f"`{found}`, which writes a file or runs another program" if found else None
 
 
@@ -1019,7 +1075,20 @@ PYTEST_VALUES = frozenset(
 def pytest_problem(args: list[str]) -> str | None:
     """Why a read-only agent's `uv run pytest` may do more than collect: --collect-only must stand as a word of its
     own, and every other option must only choose or show what is collected. --junitxml, -o, --basetemp, --debug, -p
-    and @file, among others, write files or load code, and `--deselect=--collect-only` runs the tests."""
+    and @file, among others, write files or load code, and `--deselect=--collect-only` runs the tests. pytest reads
+    any word that starts with `@` as a file of more options and loads the plugin of any word that starts with `-p`,
+    wherever they stand, even as another option's value or after `--` (the fourth round of the phase 0 gate)."""
+    for arg in args:
+        if arg.startswith("@"):
+            return f"`{arg}`, which reads more options from a file"
+        if arg.startswith("---"):
+            return f"`{arg}`, which pytest may read as an option of its own"
+    for k, arg in enumerate(args):
+        plugin = args[k + 1] if arg == "-p" and k + 1 < len(args) else arg[2:] if arg.startswith("-p") else None
+        if plugin is not None and not plugin.strip().removeprefix("=").startswith("no:"):
+            return f"`{arg}`, which loads a plugin"
+    if "--" in args and any(arg.startswith("-") for arg in args[args.index("--") + 1 :]):
+        return "an option after `--`, which pytest still reads"
     collects, i = False, 0
     while i < len(args):
         arg = args[i]
@@ -1063,23 +1132,29 @@ def check(event: dict[str, Any]) -> tuple[str, str] | None:
             f"`{path}` holds credentials, and no command may read it. If the task needs a value from "
             "it, ask the person; for the variable names, read .env.example."
         )
-    if unclosed_heredoc(command):
+    if unreadable_heredoc(command):
         return "deny", UNCLOSED_HEREDOC
     readonly = agent in policy()["agents"]["readonly"]
     if readonly:
         if not plain(raw):
             return "deny", PLAIN_ONLY.format(agent=agent)
         allowed = rules["verifier_allow"] if agent == "verifier" else rules["readonly_allow"]
-        parts = segments(command)
-        recipe = any(re.match(r"just\b", part) for part in parts)
-        if agent == "verifier" and recipe and (len(parts) > 1 or not any(re.search(rx, parts[0]) for rx in allowed)):
+        commands = plain_commands(raw)
+        recipe = any(said[0] == "just" for said in commands)
+        redirected = any(token.group("redirect") for token in PLAIN_TOKEN.finditer(raw))
+        if (
+            agent == "verifier"
+            and recipe
+            and (redirected or len(commands) > 1 or not on_the_list(commands[0], allowed))
+        ):
             return "deny", RECIPE_ALONE
-        if seg := readonly_refusal(command, allowed, rules["readonly_forbid"]):
-            return "deny", (
-                f"{agent} only reads and runs its checks; `{seg[:80]}` is not on its list "
-                "in policy.toml [bash]. Report what you need instead of doing it."
-            )
-        if what := writes_from_words(command):
+        for said in commands:
+            if not on_the_list(said, allowed) or re.search(rules["readonly_forbid"], raw):
+                return "deny", (
+                    f"{agent} only reads and runs its checks; `{' '.join(said)[:80]}` is not on its list "
+                    "in policy.toml [bash]. Report what you need instead of doing it."
+                )
+        if what := writes_from_words(commands):
             return "deny", (
                 f"{agent} only reads and runs its checks, and this command holds {what}. Report what you need "
                 "instead, or search for a fragment without it."
