@@ -122,6 +122,31 @@ REFUSED = {
     "a-redirection-target-that-goes-on": "git commit -m 'x [P1-01]' > /tmp/x'-a'",
     "a-tab-after-commit": "git commit\t-m 'x [P1-01]'",
     "a-newline-before-git": "\ngit commit -m 'x [P1-01]'",
+    # The sixth round: a program the guard can't name behind git's own options, in a function, after a redirection,
+    # `time -p`, a case pattern or a wrapper's options, or run by xargs or an alias (25); and a carriage return or a
+    # no-break space at the end, which stays with the message or becomes a path (36)
+    "a-substitution-as-gits-folder": "git -C $(git rev-parse --show-toplevel) commit -n -m 'x [P1-01]'",
+    "a-substitution-as-the-subcommand": "git $(echo commit) -n -m 'x [P1-01]'",
+    "a-substitution-in-a-setting": "git -c user.name=$(whoami) commit -m 'x [P1-01]'",
+    "a-substitution-in-gits-dir": "git --git-dir=$(pwd)/.git commit -m 'x [P1-01]'",
+    "a-force-push-after-a-substitution": "git -C $(git rev-parse --show-toplevel) push --force origin task/P1-01",
+    "a-hard-reset-after-a-substitution": "git -C $(git rev-parse --show-toplevel) reset --hard",
+    "a-force-push-after-a-substitution-in-a-setting": "git -c user.name=$(whoami) push --force origin task/P1-01",
+    "a-force-push-with-a-substitution-glued-on": "git push$(echo) --force origin task/P1-01",
+    "a-commit-with-a-substitution-glued-on": "git commit$(echo) -n -m 'x [P1-01]'",
+    "git-from-a-default-value": "${GIT:-/usr/bin/git} commit -m 'x [P1-01]'",
+    "git-by-a-variable-in-a-function": "g() { $GIT commit -m 'x [P1-01]'; }; g",
+    "git-by-a-variable-in-a-function-with-a-space": "g () { $GIT commit -m 'x [P1-01]'; }; g",
+    "git-by-a-variable-after-a-redirection": ">/dev/null $GIT commit -m 'x [P1-01]'",
+    "git-by-a-variable-after-time-and-its-option": "time -p $GIT commit -m 'x [P1-01]'",
+    "git-by-a-variable-after-a-case-pattern": "case x in x) $GIT commit -m 'x [P1-01]';; esac",
+    "git-by-a-variable-after-a-pattern-on-its-own-line": "case x in\n  x) $GIT commit -m 'x [P1-01]';;\nesac",
+    "git-by-a-variable-after-a-wrappers-options": "timeout -s KILL 5 $GIT commit -m 'x [P1-01]'",
+    "gits-path-fed-by-xargs": "echo commit -m x | xargs /usr/bin/git",
+    "a-variable-fed-by-xargs": "echo commit | xargs $GIT",
+    "an-alias-for-gits-path": "alias g=/usr/bin/git\ng commit -m 'x [P1-01]'",
+    "a-carriage-return-at-the-end": "git commit -m 'x [P1-01]'\r",
+    "a-no-break-space-at-the-end": "git commit -m 'x [P1-01]'\u00a0",
 }
 
 ALLOWED = {
@@ -167,6 +192,16 @@ ALLOWED = {
     "a-heredoc-message-whose-last-line-ends-in-a-backslash": (
         "git commit -m \"$(cat <<'EOF'\nx [P1-01]\n\nends in a backslash \\\nEOF\n)\""
     ),
+    # The sixth round: commands that the checks for a hidden program refused (37, 38), and words inside a short option
+    # that name no credential file (39); a hidden program is looked for only where the word commit stands
+    "a-substitution-as-gits-folder-outside-a-commit": "git -C $(git rev-parse --show-toplevel) status --short",
+    "a-message-that-names-xargs-and-git": "git commit -m 'fix(kit): stop xargs from hiding git [P1-01]'",
+    "a-message-joined-to-a-group-that-names-secrets": "git commit -am'fix(secrets): mask them [P1-01]'",
+    "a-search-of-the-log-for-secrets": "git log -Ssecrets -- packages",
+    "xargs-that-runs-grep-for-git": "git ls-files | xargs grep -l git",
+    "xargs-that-stages-the-changed-files": "git diff --name-only | xargs git add",
+    "a-commit-continued-between-its-words": "git commit -m 'x [P1-01]' \\\n  -a \\\n  -m 'body'",
+    "a-continuation-at-a-words-end": "git commit -m 'x [P1-01]'\\\n  -m 'body'",
 }
 
 

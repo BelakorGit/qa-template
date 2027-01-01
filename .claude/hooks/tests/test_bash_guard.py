@@ -235,6 +235,16 @@ from _lib import split_shell, substitutions
         "echo ${x/ #/_} && rm -rf \\\ndocs",
         "grep -f.env.local x README.md",
         "file -f.env.local",
+        # The sixth round: `$((` in double quotes read past a quoted parenthesis, which hid the cd after it (40); a
+        # heredoc inside <(...), which bash 5.2 ends at a line such as `EOF)` as in $(...); and a value after a run of
+        # short options
+        "echo \"$((1 + $(grep -c '(' pkg/calc.py)))\"; cd docs; rm -rf blueprint",
+        'echo "$(( "(" ))"\ncd docs; rm -rf blueprint',
+        'echo "$(( $(cat <<EOF | head -1\n1\n(\nEOF\n) + 1 ))"; cd docs; rm -rf blueprint',
+        "diff <(cat <<'EOF'\na\nEOF) README.md; rm -rf docs\nEOF\n)",
+        "grep -rf.env.local x README.md",
+        "grep -rfsecrets/key x README.md",
+        "git --work-tree=$(pwd)/docs checkout -- blueprint",
     ],
 )
 def test_refused(repo: Repo, command: str) -> None:
@@ -331,9 +341,45 @@ def test_refused(repo: Repo, command: str) -> None:
         "echo $(( $(wc -l < pkg/calc.py) + 1 ))",
         "line='a{b}'; echo \"${line%%{*}\"",
         'git -C "$d" status --short',
+        # The sixth round: a heredoc inside <(...) (41)
+        "diff <(cat <<'EOF'\na\nEOF\n) README.md",
     ],
 )
 def test_allowed(repo: Repo, command: str) -> None:
+    assert decision(repo.bash(command)) is None, command
+
+
+# Everyday commands that the sixth round of the phase 0 gate found refused as hiding a program (37, 38) or naming a
+# credential file (39), and commands like them that hold the word commit, where a hidden program is looked for
+EVERYDAY = [
+    'dir=$(dirname "$f"); echo "$dir"',
+    'x=$(cat $f); echo "$x"',
+    "i=$(( $i + 1 )); echo $i",
+    'files=("$a" "$b"); echo "${files[@]}"',
+    "if (( $n > 3 )); then echo big; fi",
+    'case "$x" in\n  a) echo a ;;\n  *) echo other ;;\nesac',
+    '2>"$log" ls',
+    'timeout 60 uv run pytest "$f"',
+    "timeout 5 awk '{print $1}' pkg/calc.py",
+    'timeout 600 just check-kit > "$S/log"',
+    "git ls-files | xargs grep -l git",
+    'grep -n git "$f"',
+    "echo git $x",
+    "uv run pytest -kmask_secrets",
+    "rg -g'!.env' KEY",
+    'timeout 600 just check-kit > "$S/commit.log"',
+    'grep -rn "git commit" "$f"',
+    'for f in $(git diff --name-only); do echo "commit $f"; done',
+    'test -n "$commit" && git show --stat "$commit"',
+    'case "$x" in\n  commit) echo "$x" ;;\nesac',
+    "if (( $n > 3 )); then echo 'commit them'; fi",
+    'files=("$a" "$b"); echo "commit ${files[@]}"',
+    "git diff --name-only | xargs grep -l commit",
+]
+
+
+@pytest.mark.parametrize("command", EVERYDAY)
+def test_everyday_commands_are_allowed(repo: Repo, command: str) -> None:
     assert decision(repo.bash(command)) is None, command
 
 
@@ -471,6 +517,17 @@ def test_allowed(repo: Repo, command: str) -> None:
         # The fifth round: in Claude Code's shell find can be bfs, whose -rm deletes, so find is off the list (7a)
         ("security-reviewer", "find pkg -name calc.py -rm", False),
         ("code-reviewer", "find pkg -name '*.py'", False),
+        # The sixth round: an empty word, which bash passes on, so python runs the current folder's __main__.py and gh
+        # still runs `run view` (35); gh's --jq and --template, as jq's `env` prints the environment; and a value
+        # inside a short option that names no credential file (39)
+        ("code-reviewer", "python3 '' .claude/hooks/checks.py next", False),
+        ("code-reviewer", "python3 .claude/hooks/checks.py next", True),
+        ("verifier", "gh run '' view --job 456 --web", False),
+        ("verifier", "gh run view 123 --json jobs --jq env", False),
+        ("verifier", "gh run view 123 -q env", False),
+        ("verifier", "gh run list -t '{{.}}'", False),
+        ("code-reviewer", "git log -Ssecrets -- packages", True),
+        ("code-reviewer", "rg -g'!.env' KEY", True),
     ],
 )
 def test_read_only_agents(repo: Repo, agent: str, command: str, allowed: bool) -> None:

@@ -118,7 +118,8 @@ def gate(
 ) -> list[str]:
     rules = policy()
     problems = list(problems)
-    first = (message or "").strip().splitlines()[0] if (message or "").strip() else ""
+    # git's subject ends at a newline, not at a vertical tab or U+2028, where splitlines() ends it (the sixth round)
+    first = (message or "").strip().split("\n")[0] if (message or "").strip() else ""
     match = re.match(rules["commit"]["message"], first)
     if not match:
         got = f"; got {first[:80]!r}" if first else ""
