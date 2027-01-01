@@ -13,6 +13,7 @@ import re
 import sys
 
 from _lib import (
+    COMMIT_AS_WRITTEN,
     COMMIT_FORM,
     GAINED_SKIP,
     NAME_THE_SKIP,
@@ -27,7 +28,6 @@ from _lib import (
     change_hash,
     changed_files,
     changed_since_red,
-    commit_flag_problems,
     commit_form,
     decide,
     file_at,
@@ -40,6 +40,7 @@ from _lib import (
     load_task,
     plan_status,
     policy,
+    read_commit,
     read_event,
     read_json,
     records,
@@ -55,19 +56,6 @@ from _lib import (
     weakened,
 )
 
-NEEDS_MESSAGE = (
-    "-F",
-    "--file",
-    "-e",
-    "--edit",
-    "-t",
-    "--template",
-    "-c",
-    "-C",
-    "--reuse-message",
-    "--reedit-message",
-)
-
 
 def parse_commit(segment: str) -> tuple[str | None, bool, list[str]]:
     """Read one `git commit ...` command: (message, stages tracked changes, problems).
@@ -76,55 +64,14 @@ def parse_commit(segment: str) -> tuple[str | None, bool, list[str]]:
     """
     # The words git gets, read in the one form the guard reads the same way (ADR 0028): the phase 0 gate's second
     # round found `2>&1` taken for a path, and the third an unquoted $(cat <<'EOF' ...) that hid -n.
-    form = commit_form(segment)
-    if form is None:
+    argv = commit_form(segment)
+    if argv is None:
         return None, False, [COMMIT_FORM]
-    argv = form[0]
-    while argv and re.fullmatch(r"\w+=.*", argv[0]):
-        argv.pop(0)
-    if len(argv) < 2 or argv[0] != "git" or argv[1] != "commit":
-        return (
-            None,
-            False,
-            ["Run `git commit` directly, without git options before `commit`."],
-        )
-    # -n, --no-verify, --amend, paths and the options that commit other content, also shortened or in a group
-    args, parts, stage_all, problems = argv[2:], [], False, commit_flag_problems(argv[2:])
-    i = 0
-    while i < len(args):
-        arg = args[i]
-        if arg == "--":
-            break
-        if arg in ("-m", "--message"):
-            if i + 1 < len(args):
-                parts.append(args[i + 1])
-            i += 2
-            continue
-        if arg.startswith("--message="):
-            parts.append(arg.split("=", 1)[1])
-        elif arg.startswith("-m") and len(arg) > 2:
-            parts.append(arg[2:])
-        elif arg == "--all":
-            stage_all = True
-        elif arg in NEEDS_MESSAGE or arg.startswith(("--file=", "--template=")):
-            problems.append("Pass the message with -m, so the gate can read it.")
-        elif re.fullmatch(r"-[a-zA-Z]\S*", arg):  # a group of short options, such as -am or -anm
-            for pos in range(1, len(arg)):
-                flag, rest = arg[pos], arg[pos + 1 :]
-                stage_all = stage_all or flag == "a"
-                if flag in "mFCct":  # takes a value: the rest of the group, or the next word
-                    value = rest or (args[i + 1] if i + 1 < len(args) else None)
-                    if flag != "m":
-                        problems.append("Pass the message with -m, so the gate can read it.")
-                    elif value is not None:
-                        parts.append(value)
-                    i += 0 if rest else 1
-                    break
-                if flag in "uS":  # an optional value, only ever attached
-                    break
-                if flag == "e":
-                    problems.append("Pass the message with -m, so the gate can read it.")
-        i += 1
+    if not re.match(r"git commit(?:[ \t]|$)", segment.strip()):
+        return None, False, [COMMIT_AS_WRITTEN]
+    # The options, read by the one function the guard uses too: the fourth round found the gate's own loop taking
+    # the `-a` of `--trailer -a` for --all
+    parts, stage_all, problems = read_commit(argv[2:])
     message = "\n\n".join(parts) if parts else None  # git joins -m values as paragraphs
     return message, stage_all, problems
 

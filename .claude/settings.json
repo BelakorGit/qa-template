@@ -9,7 +9,7 @@
       "WebFetch(domain:docs.astral.sh)", "WebFetch(domain:docs.pydantic.dev)"
     ],
     "ask": [
-      "Bash(git push *)", "Bash(gh pr create *)", "Bash(uv add *)", "Bash(uv remove *)",
+      "Bash(git push *)", "Bash(gh pr create *)",
       "Edit(/.claude/**)", "Edit(/CLAUDE.md)", "Edit(/AGENTS.md)", "Edit(/REVIEW.md)",
       "Edit(/justfile)", "Edit(/docs/blueprint/**)", "Edit(/.github/**)",
       "Edit(/**/ruff.toml)", "Edit(/**/.ruff.toml)", "Edit(/pyrightconfig.json)", "Edit(/.pre-commit-config.yaml)",

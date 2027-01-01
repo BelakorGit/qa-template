@@ -208,6 +208,22 @@ def test_the_first_message_is_the_subject(ready: Repo) -> None:
     assert decision(out) is None
 
 
+def test_an_options_value_is_no_option(ready: Repo) -> None:
+    """The fourth round of the phase 0 gate: the gate's own loop took the `-a` of `--trailer -a` for --all, so it
+    let through a commit that leaves out a change git doesn't stage (24)."""
+    ready.write("pkg/calc.py", "def add(a, b):\n    return b + a\n")
+    out = ready.gate("git commit --trailer -a -m 'feat(calc): add numbers [P1-01]'")
+    assert decision(out) == "deny"
+    assert "Stage every change" in reason(out)
+
+
+def test_the_subject_is_the_first_message_git_gets(ready: Repo) -> None:
+    """... and it took the `-m...` of `--trailer '-m...'` for the subject, which git never sees."""
+    out = ready.gate("git commit --trailer '-mfeat(calc): add numbers [P1-01]' -m 'wip'")
+    assert decision(out) == "deny"
+    assert "got 'wip'" in reason(out)
+
+
 def test_a_message_over_several_lines(ready: Repo) -> None:
     message = "feat(calc): add numbers [P1-01]\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
     out = ready.gate(f'git commit -m "{message}"')
