@@ -91,8 +91,8 @@ def test_every_guardrail_is_protected_from_shell_writes() -> None:
 
 
 def test_the_sandbox_keeps_every_guardrail_file_that_exists_read_only() -> None:
-    """denyWrite is the guard's backstop, so each tracked guardrail file is inside it. pyproject.toml stays writable,
-    as `uv add` changes it, and so does the git folder, which the sandbox guards on its own."""
+    """denyWrite is the guard's backstop, so each tracked guardrail file is inside it. The git folder stays writable,
+    as the sandbox guards its hooks and config on its own."""
     denied = _settings()["sandbox"]["filesystem"]["denyWrite"]
     tracked = subprocess.run(["git", "ls-files"], cwd=REPO, capture_output=True, text=True, check=True).stdout.split()
     patterns = _policy()["paths"]["guardrails"]
@@ -101,6 +101,19 @@ def test_the_sandbox_keeps_every_guardrail_file_that_exists_read_only() -> None:
     uncovered = [f for f in guarded if not any(f == d or f.startswith(d.rstrip("/") + "/") for d in denied)]
     assert uncovered == []
     assert "docs/progress/tasks" in denied
+
+
+def test_the_sandbox_keeps_the_core_pyproject_tomls_read_only_and_no_command_leaves_it() -> None:
+    """ADR 0028: the root's and each core package's pyproject.toml define green, so a shell command may not write one,
+    and the guard tells Claude to ask the person for `uv add` instead. A plugin's isn't listed, so deleting a plugin's
+    folder still needs no other edit (section 6). With unsandboxed retries allowed, auto mode's classifier could
+    approve running a refused write outside the sandbox, so they are off."""
+    sandbox = _settings()["sandbox"]
+    core = ["pyproject.toml", "packages/*/pyproject.toml"]
+    tracked = subprocess.run(["git", "ls-files", *core], cwd=REPO, capture_output=True, text=True, check=True)
+    assert "pyproject.toml" in tracked.stdout.split()
+    assert set(tracked.stdout.split()) <= set(sandbox["filesystem"]["denyWrite"])
+    assert sandbox["allowUnsandboxedCommands"] is False
 
 
 def test_the_sandbox_names_no_missing_file_but_its_own_stand_ins() -> None:

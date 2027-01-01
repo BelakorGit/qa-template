@@ -83,6 +83,9 @@ REFUSED = {
     "a-substitution-in-the-message": 'git commit -m "x $(git add -A) [P1-01]"',
     "backquotes-in-the-message": 'git commit -m "x `git add -A` [P1-01]"',
     "an-open-heredoc-in-the-message": 'git commit -m "$(cat <<EOF\nx $(git add -A) [P1-01]\nEOF\n)"',
+    # The third round of the phase 0 gate: an unquoted $(cat <<'EOF' ...) hid what it prints from the guard and the gate
+    "n-from-an-unquoted-heredoc": "git commit -m 'x [P1-01]' $(cat <<'EOF'\n-n\nEOF\n)",
+    "a-path-from-an-unquoted-heredoc": "git commit -m 'x [P1-01]' $(cat <<'EOF'\npkg/calc.py\nEOF\n)",
 }
 
 ALLOWED = {
@@ -111,6 +114,8 @@ ALLOWED = {
     "signed-off": "git commit -s -m 'x [P1-01]'",
     "a-dollar-in-single-quotes": "git commit -m 'costs $(5) [P1-01]'",
     "a-quoted-heredoc-in-the-message": "git commit -m \"$(cat <<'EOF'\nx [P1-01]\n\nbody\nEOF\n)\"",
+    "a-heredoc-message-with-backquotes": "git commit -m \"$(cat <<'EOF'\nx [P1-01]\n\n1) `just check` ran\nEOF\n)\"",
+    "a-quote-made-of-three": "git commit -m 'it'\"'\"'s [P1-01]'",
 }
 
 
@@ -122,6 +127,14 @@ def test_refused(repo: Repo, command: str) -> None:
 @pytest.mark.parametrize("command", ALLOWED.values(), ids=list(ALLOWED))
 def test_allowed(repo: Repo, command: str) -> None:
     assert decision(repo.bash(command)) is None, command
+
+
+def test_the_gate_reads_a_commit_only_in_its_one_form(repo: Repo) -> None:
+    """ADR 0028: the gate reads the commit with the guard's function, so a form the guard would refuse is refused here
+    too, whatever reaches the gate."""
+    out = repo.gate("git commit -m 'x [P1-01]' $(cat <<'EOF'\n-n\nEOF\n)")
+    assert decision(out) == "deny"
+    assert "one form the guard and the gate read for certain" in out["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 def test_a_commit_through_an_alias_in_gits_config_is_refused(repo: Repo) -> None:

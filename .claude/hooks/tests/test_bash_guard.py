@@ -168,6 +168,37 @@ from _lib import split_shell, substitutions
         "rm -rf d*",
         "rm -rf x{1..300}{1..300}",
         "y=\"$(echo ')' $(rm -rf docs))\"",
+        # The third round: a comment or arithmetic that hid the lines after it (19), and a heredoc that never closes
+        "ls # <<x\ngit push --force origin task/P1-01",
+        "echo $((1<<x))\ngit push --force origin task/P1-01",
+        "ls # <<x\ncat .env.local",
+        "echo $((1<<x))\nrm pyproject.toml",
+        "cat <<EOF\nhi",
+        # ... eval anywhere in the words, which hid a shell's -c code (20)
+        "bash -c 'echo x > pyproject.toml' eval",
+        "bash -c 'git -C . push --force' eval",
+        # ... shorter prefixes, a target in a variable, and clean's or reset's words after it (10)
+        "git push --m origin",
+        "git push --b origin",
+        "git checkout --f",
+        "git restore --staged --w .",
+        'b=main; git push origin "HEAD:$b"',
+        "git clean -fdx -e -n",
+        "git -C . clean -fdx -e -n",
+        "f=--hard; git reset $f",
+        "git restore --staged --work docs",
+        # ... a cd in a function or after a redirection (11), unset variables and ${x:=...} (21), find in the
+        # current folder, a $(...) four deep, a brace range too big to build, and uv add or remove
+        "f(){ cd docs; rm -rf blueprint; }; f",
+        ">/dev/null cd docs; rm -rf blueprint",
+        "> /dev/null cd docs; rm -rf blueprint",
+        ': "${f:=pyproject.toml}"; echo x > "$f"',
+        "rm -rf docs$unset",
+        "find -type f -delete",
+        "x=$(echo $(echo $(echo $(rm -rf docs))))",
+        "rm x{1..1000000000}",
+        "uv add httpx",
+        "uv remove httpx",
     ],
 )
 def test_refused(repo: Repo, command: str) -> None:
@@ -241,6 +272,11 @@ def test_refused(repo: Repo, command: str) -> None:
         "grep -rn install docs/*",
         "git -C . clean -n -e notes",
         "git checkout -bfix",
+        # Arithmetic with a shift, an eval with no cd, and a comment
+        "echo $((2 << 1)) && ls",
+        "(( x = 1 << 2 )); ls",
+        'eval "echo hi"',
+        "ls # a note with an apostrophe: don't\nls",
     ],
 )
 def test_allowed(repo: Repo, command: str) -> None:
@@ -333,6 +369,19 @@ def test_allowed(repo: Repo, command: str) -> None:
         ("code-reviewer", "uv run pytest --collect-only -q tests", True),
         ("code-reviewer", "uv run pytest -p no:cacheprovider --co -q", True),
         ("code-reviewer", 'uv run pytest -k "not slow" --collect-only -q tests/test_calc.py::test_add', True),
+        # The third round: comments, $'...', braces and variables still hid a write option (7a); now these agents run
+        # only commands in the plain form of ADR 0028
+        ("code-reviewer", "ls # don't\nsort -o pkg/calc.py README.md", False),
+        ("code-reviewer", "ls # don't\ngit diff --output=pkg/calc.py HEAD", False),
+        ("code-reviewer", "ls # <<EOF\necho x 1> pkg/calc.py", False),
+        ("security-reviewer", "find pkg $'-delete'", False),
+        ("pattern-reviewer", "sort {-o,pkg/calc.py} pkg/calc.py", False),
+        ("security-reviewer", "find pkg -del${X}ete", False),
+        ("security-reviewer", "find pkg ${o:=-delete}", False),
+        ("pattern-reviewer", "sort * pkg/calc.py", False),
+        ("code-reviewer", "git log --format='%h %s' -5", True),
+        ("code-reviewer", "grep -n '#' pkg/calc.py", True),
+        ("code-reviewer", "ls pkg/*.py", True),
     ],
 )
 def test_read_only_agents(repo: Repo, agent: str, command: str, allowed: bool) -> None:
@@ -366,6 +415,20 @@ def test_a_folder_that_holds_a_protected_file_is_protected(repo: Repo) -> None:
     # A pattern counts by what it finds: packages/* finds qakit, which holds pyproject.toml
     assert decision(repo.bash("rm -rf packages/*")) == "deny"
     assert decision(repo.bash("rm -rf packages/notes/*")) is None
+    # The third round: an apostrophe in a comment hid the cd after it (19)
+    assert decision(repo.bash("ls # don't\ncd packages\nrm -rf qakit")) == "deny"
+
+
+def test_a_read_only_agent_hears_what_form_it_may_use(repo: Repo) -> None:
+    out = repo.bash("find pkg $'-delete'", "security-reviewer")
+    assert decision(out) == "deny"
+    assert "reads for certain (ADR 0028)" in out["hookSpecificOutput"]["permissionDecisionReason"]
+
+
+def test_a_heredoc_that_never_closes_says_so(repo: Repo) -> None:
+    out = repo.bash("cat <<EOF\nhi")
+    assert decision(out) == "deny"
+    assert "never gets its delimiter line" in out["hookSpecificOutput"]["permissionDecisionReason"]
 
 
 def test_a_write_the_guard_cant_place_says_so(repo: Repo) -> None:

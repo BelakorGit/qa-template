@@ -10,10 +10,10 @@ from __future__ import annotations
 
 import functools
 import re
-import shlex
 import sys
 
 from _lib import (
+    COMMIT_FORM,
     GAINED_SKIP,
     NAME_THE_SKIP,
     ROOT,
@@ -28,6 +28,7 @@ from _lib import (
     changed_files,
     changed_since_red,
     commit_flag_problems,
+    commit_form,
     decide,
     file_at,
     git,
@@ -45,7 +46,6 @@ from _lib import (
     required_reviewers,
     runs_commit,
     sandbox_standins,
-    shell_words,
     skips_the_plan_names,
     snapshot,
     split_shell,
@@ -54,7 +54,6 @@ from _lib import (
     test_signature,
     weakened,
 )
-from _lib import argv as words_of
 
 NEEDS_MESSAGE = (
     "-F",
@@ -75,16 +74,12 @@ def parse_commit(segment: str) -> tuple[str | None, bool, list[str]]:
 
     The first -m is the subject the gate checks; later ones are body paragraphs, as git joins them.
     """
-    try:
-        shlex.split(segment)  # a quote left open: the shell wouldn't run it either
-    except ValueError:
-        return (
-            None,
-            False,
-            ["The gate could not read this command; commit with -m '<message>'."],
-        )
-    # The words git gets, without redirections: the phase 0 gate's second round found `2>&1` taken for a path.
-    argv = words_of(shell_words(segment))
+    # The words git gets, read in the one form the guard reads the same way (ADR 0028): the phase 0 gate's second
+    # round found `2>&1` taken for a path, and the third an unquoted $(cat <<'EOF' ...) that hid -n.
+    form = commit_form(segment)
+    if form is None:
+        return None, False, [COMMIT_FORM]
+    argv = form[0]
     while argv and re.fullmatch(r"\w+=.*", argv[0]):
         argv.pop(0)
     if len(argv) < 2 or argv[0] != "git" or argv[1] != "commit":

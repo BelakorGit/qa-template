@@ -23,7 +23,8 @@ disagree, stop and propose an ADR with /new-adr; never deviate silently.
 - just check: every check, the product's and the builder kit's. It takes minutes, so run it in the
   background, or in parts: just check-product and just check-kit
 - just check-kit: the builder kit's checks alone, which the claude-config workflow runs
-- uv add needs a person; new dependencies follow the cooldown in section 22
+- uv add and uv remove need a person, who runs them in a normal terminal: the sandbox keeps every
+  pyproject.toml read-only (ADR 0028); new dependencies follow the cooldown in section 22
 
 ## Review findings
 Fix blockers and majors, log minors in the task file, and never fix style: ruff owns it.

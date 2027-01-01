@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from _lib import (
+    COMMIT_FORM,
     NESTING,
     OUTPUT_REDIRECT,
     ROOT,
@@ -35,6 +36,7 @@ from _lib import (
     argv,
     branch,
     commit_flag_problems,
+    commit_form,
     decide,
     git,
     git_calls,
@@ -47,12 +49,19 @@ from _lib import (
     split_shell,
     substitution_spans,
     substitutions,
+    unclosed_heredoc,
     words,
 )
 
 # Also a single `&`, which runs the command before it in the background, but not the `&` of `2>&1` or `&>`
 SEPARATORS = re.compile(r"\s*(?:&&|\|\||;|\|&?|(?<![<>&])&(?![>&])|\n)\s*")
 SHELL = re.compile(r"^(?:\S*/)?(?:ba|z|da|k)?sh$")
+# The third round of the phase 0 gate found that a `<<` the scanner took for a heredoc hid every later line, so a
+# heredoc that never closes is refused rather than read as text to the end.
+UNCLOSED_HEREDOC = (
+    "A heredoc in this command never gets its delimiter line, so the guard can't tell where its text ends and the "
+    "commands after it begin. End each heredoc with its delimiter alone on a line, or write the file with Write."
+)
 QUOTED_HINT = (
     " This guard also matches quoted text, such as a search pattern. If you were only searching, "
     "search for a shorter fragment that isn't a whole command."
@@ -136,19 +145,18 @@ def secret_file(command: str, depth: int = 0) -> str | None:
 
 
 def inner_shell_code(head: str, body: str) -> list[str]:
-    """The code a shell segment runs: its `-c` string or the heredoc it reads, or the words `eval` joins and runs
-    (the phase 0 gate's second round found that `eval` could write pyproject.toml)."""
+    """The code a shell segment runs: its `-c` string or the heredoc it reads, and the words `eval` joins and runs
+    where it starts a command (the phase 0 gate's second round found that `eval` could write pyproject.toml, and the
+    third that an `eval` anywhere in the words hid a shell's -c code, as in `bash -c '...' eval`)."""
     argv = words(head)
-    if "eval" in argv:
-        return [" ".join(argv[argv.index("eval") + 1 :])]
+    codes = [" ".join(argv[k + 1 :]) for k, word in enumerate(argv) if word == "eval" and starts_a_command(argv, k)][:1]
     for k, word in enumerate(argv):
         if SHELL.match(word):
             rest = argv[k + 1 :]
-            for j, flag in enumerate(rest):
-                if flag.startswith("-") and "c" in flag.lstrip("-") and j + 1 < len(rest):
-                    return [rest[j + 1]]
-            return [body] if body else []
-    return []
+            code = next((rest[j + 1] for j, flag in enumerate(rest[:-1]) if flag.startswith("-") and "c" in flag), None)
+            codes += [code] if code is not None else [body] if body else []
+            break
+    return codes
 
 
 def protected_target(target: str, holds: bool = True) -> bool:
@@ -205,6 +213,9 @@ LEADING_WORDS = frozenset(
 )
 # A word that sets a variable, as `X=1` or `X+=1` does, also an array element's
 ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=")
+# A redirection with its target in one word, such as >/dev/null or 2>&1, and one whose target is the next word
+REDIRECT_WORD = re.compile(r"\d*(?:&>>|&>|>>|>\||>&|<>|>|<)\S+")
+BARE_REDIRECT = re.compile(r"\d*(?:&>>|&>|>>|>\||>&|<>|>|<)")
 # What sends cd somewhere its words don't say: CDPATH, or an alias that holds a cd
 UNFOLLOWED_CD = re.compile(r"\bCDPATH\b|\bexpand_aliases\b|\balias\b.*\b(cd|pushd|popd)\b", re.S)
 PWD = re.compile(r"\$\{PWD\}|\$PWD(?![A-Za-z0-9_])")
@@ -263,9 +274,19 @@ def starts_a_command(said: list[str], k: int) -> bool:
     and options such as time's `-p` between. The second round of the phase 0 gate found that a cd after a keyword
     wasn't followed, and the third that one after `X=1` or `time -p` wasn't either."""
     j = k - 1
-    while j >= 0 and (ASSIGNMENT.match(said[j]) or (said[j].startswith("-") and said[j] != "-")):
-        j -= 1
-    return j < 0 or said[j] in LEADING_WORDS or re.fullmatch(r"[^$`]*\)", said[j]) is not None
+    while j >= 0:
+        if (
+            ASSIGNMENT.match(said[j])
+            or (said[j].startswith("-") and said[j] != "-")
+            or REDIRECT_WORD.fullmatch(said[j])
+        ):
+            j -= 1
+        elif j >= 1 and BARE_REDIRECT.fullmatch(said[j - 1]):
+            j -= 2  # a redirection's target, such as /dev/null in `> /dev/null cd docs`
+        else:
+            break
+    opens = j >= 0 and said[j].endswith(("{", "("))  # a function's body or a group, as in `f(){ cd x; }`
+    return j < 0 or opens or said[j] in LEADING_WORDS or re.fullmatch(r"[^$`]*\)", said[j]) is not None
 
 
 def names_protected(
@@ -333,6 +354,8 @@ def variables(command: str) -> Variables:
     for match in READS.finditer(command):
         for name in re.findall(rf"(?<!\S)({NAMED})\b", match.group(1)):
             add(name, None)
+    for match in re.finditer(rf"\$\{{({NAMED}):?=", command):  # ${f:=x} and ${f=x} set f as they expand
+        add(match.group(1), None)
     if NAMEREF.search(command):
         return dict.fromkeys(found)
     return {name: None if values is None else frozenset(values) for name, values in found.items()}
@@ -376,15 +399,25 @@ def makes_temp(args: list[str]) -> bool:
 
 
 def spellings(word: str, known: Variables) -> list[str]:
-    """The word with the values the command gives its own variables put in, one spelling for each combination."""
+    """The word with the values the command gives its own variables put in, one spelling for each combination. A
+    variable that neither the command nor the environment sets is empty, as in the shell: the phase 0 gate's third
+    round found `rm -rf docs$unset` let through."""
     found = [word]
     for name in dict.fromkeys(VARIABLE.findall(word)):
         values = known.get(name)
+        if name not in known and name not in os.environ and name not in ("PWD", "OLDPWD"):
+            values = frozenset({""})
         if not values:
             continue
         pattern = re.compile(rf"\$\{{{name}\}}|\${name}(?![A-Za-z0-9_])")
         found = [pattern.sub(lambda _match, v=value: v, spelled) for spelled in found for value in sorted(values)]
     return found
+
+
+def spelled(args: list[str], known: Variables) -> list[str]:
+    """git's words with each spelling the command's variables give them, as `b=main; git push origin "HEAD:$b"` and
+    `f=--hard; git reset $f` have: the third round of the phase 0 gate found both let through."""
+    return [spelling for arg in args for spelling in spellings(arg, known)]
 
 
 SPELLINGS = 256  # more combinations of the command's own variables in one path than the guard tries
@@ -462,7 +495,7 @@ def brace_range(first: str, last: str, step: str | None) -> list[str]:
     if first.lstrip("-").isdigit() and last.lstrip("-").isdigit():
         lo, hi = int(first), int(last)
         items = range(lo, hi + 1, by) if lo <= hi else range(lo, hi - 1, -by)
-        return [str(item) for item in items][: BRACES + 1]
+        return [str(item) for item in itertools.islice(items, BRACES + 1)]  # `{1..1000000000}` builds no more
     if first.isalpha() and last.isalpha():
         lo, hi = ord(first), ord(last)
         items = range(lo, hi + 1, by) if lo <= hi else range(lo, hi - 1, -by)
@@ -543,16 +576,18 @@ def hollow(text: str) -> str:
     return text
 
 
-def command_word(said: list[str]) -> str:
-    """The name of the program a command runs, after keywords such as `then` and assignments such as `X=1`."""
-    for word in said:
+def command_word(said: list[str]) -> tuple[str, list[str]]:
+    """The name of the program a command runs, after keywords such as `then` and assignments such as `X=1`, and the
+    words it gets."""
+    for k, word in enumerate(said):
         bare = word.lstrip("({")
         if bare in LEADING_WORDS or ASSIGNMENT.match(bare):
             continue
-        return bare.rsplit("/", 1)[-1]
-    return ""
+        return bare.rsplit("/", 1)[-1], said[k + 1 :]
+    return "", []
 
 
+NESTED_TOO_DEEP = "The guard reads $(...) only three deep, and this one goes deeper. Split the command up."
 XARGS_WRITES = "xargs hands a write command paths the guard can't see. Name the paths in the command instead."
 
 
@@ -578,10 +613,11 @@ def protected_write(
         return None
 
     for (head, _body, _sep), where in zip(parsed, places, strict=True):
-        if depth < NESTING:  # a $(...) runs its own commands, from this folder, and its cd moves only them
-            for code in substitutions(head):
-                if found := protected_write(code, depth + 1, where, known):
-                    return found
+        for code in substitutions(head):  # a $(...) runs its own commands, from this folder, and its cd moves only them
+            if depth >= NESTING:
+                return NESTED_TOO_DEEP
+            if found := protected_write(code, depth + 1, where, known):
+                return found
         outer = hollow(head)  # what runs here, without the substitutions just judged
         if found := judged(redirect_targets(outer), where):
             return found
@@ -593,9 +629,13 @@ def protected_write(
             if fed and any(re.search(rx, " " + fed.group(1)) for rx in rules["write_commands"]):
                 return XARGS_WRITES
             said = words(seg)
-            if command_word(said) in READERS:
+            program, args = command_word(said)
+            if program in READERS:
                 continue  # only reads what it names, though `grep -rn install docs/*` matches a write command
-            if any(re.search(rx, seg) for rx in rules["write_commands"]) and (found := judged(said[1:], where)):
+            paths = said[1:]
+            if program == "find" and (not args or args[0].startswith(("-", "(", "!"))):
+                paths = [".", *paths]  # find with no folder named starts in the current one
+            if any(re.search(rx, seg) for rx in rules["write_commands"]) and (found := judged(paths, where)):
                 return found
         for call in git_calls(outer):
             if call.sub in GIT_WRITES_PATHS:
@@ -603,9 +643,9 @@ def protected_write(
                 said = argv(call.args)
                 paths = [arg for arg in said if not arg.startswith("-")]
                 # `git restore --staged .` changes only the index, so the folders that hold protected files are fine
-                index_only = (
-                    call.sub == "restore" and {"--staged", "-S"} & set(said) and not {"--worktree", "-W"} & set(said)
-                )
+                staged = any(a == "-S" or abbreviates(a, ("--staged",), 4) for a in said)
+                worktree = any(a == "-W" or abbreviates(a, ("--worktree",), 3) for a in said)
+                index_only = call.sub == "restore" and staged and not worktree
                 if found := judged(paths, moved, LOST_FOLDER if moved is None else PROTECTED_WRITE, not index_only):
                     return found
     k = 0
@@ -663,19 +703,8 @@ DELETES = "Don't delete a branch on the remote; ask the person if it's really ne
 THROWS_AWAY = "That command throws work away. Ask the person to run it if it's really needed."
 DISCARDS_ALL = "Don't discard every change at once; ask the person."
 APPLIES = "Make changes with Edit or Write, so each one is checked: git apply writes files past the guards."
-SUBSTITUTED_COMMIT = (
-    "Write the commit message out: a $(...) or backquote in a git commit command runs before the commit, after the "
-    "gate looked, and could stage other changes."
-)
 # Pathspecs that stand for every file
 EVERY_FILE = frozenset((".", "./", ":/", ":/*", "*", ":(top)", ":(top)*"))
-
-
-def prints_a_heredoc(code: str) -> bool:
-    """Code that only prints a heredoc with a quoted delimiter, whose text the shell takes as it is, as in
-    `git commit -m "$(cat <<'EOF' ... EOF)"`: it runs nothing else."""
-    parsed = split_shell(code)[0]
-    return len(parsed) == 1 and re.fullmatch(r"cat\s+<<-?\s*(['\"])[A-Za-z_][\w.-]*\1", parsed[0][0]) is not None
 
 
 def short_flags(arg: str, takes_value: str = "") -> str:
@@ -714,11 +743,12 @@ def push_problem(args: list[str]) -> str | None:
     for arg in args:
         if arg == "--":
             break
-        if arg.startswith("--force") or abbreviates(arg, ("--force",), 5):
+        # git takes any prefix that names one option, so --m is --mirror and --b is --branches
+        if arg.startswith("--force") or abbreviates(arg, ("--force",), 3):
             return FORCE_PUSH
-        if abbreviates(arg, ("--all", "--branches", "--mirror"), 4):
+        if abbreviates(arg, ("--all", "--branches", "--mirror"), 3):
             return EVERY_BRANCH
-        if abbreviates(arg, ("--delete",), 4) or abbreviates(arg, ("--prune",), 5):
+        if abbreviates(arg, ("--delete", "--prune"), 3):
             return DELETES
         letters = short_flags(arg, "o")
         if "f" in letters:
@@ -738,13 +768,25 @@ def push_problem(args: list[str]) -> str | None:
     return None
 
 
-def discard_problem(call: GitCall) -> str | None:
+def discard_problem(call: GitCall, args: list[str] | None = None) -> str | None:
     """reset --hard, clean without a dry run, stash drop or clear, a forced checkout or switch, and a checkout or a
-    restore of the working tree's every file, read from git's own words."""
-    args = argv(call.args)
-    # The short options that take a value, whose letters are no options: clean's -enotes excludes "notes"
+    restore of the working tree's every file, read from git's own words, or from the words given with the values the
+    command gives its variables put in."""
+    args = argv(call.args) if args is None else args
+    # The short options that take a value, whose letters are no options: clean's -enotes and `-e -n` exclude a name
     values = {"clean": "e", "checkout": "bB", "switch": "cC", "restore": "s"}.get(call.sub, "")
-    letters = "".join(short_flags(a, values) for a in args if not a.startswith("--"))
+    groups, skip = [], False
+    for arg in args:
+        if skip:
+            skip = False
+            continue
+        if arg.startswith("--"):
+            skip = call.sub == "clean" and "=" not in arg and abbreviates(arg, ("--exclude",), 4)
+        elif arg.startswith("-"):
+            group = short_flags(arg, values)
+            groups.append(group)
+            skip = bool(group) and group[-1] in values and group == arg[1:]  # its value is the next word
+    letters = "".join(groups)
     if call.sub == "reset" and any(abbreviates(a, ("--hard",), 3) for a in args):
         return THROWS_AWAY
     if call.sub == "clean" and not ("n" in letters or any(abbreviates(a, ("--dry-run",), 4) for a in args)):
@@ -752,13 +794,13 @@ def discard_problem(call: GitCall) -> str | None:
     if call.sub == "stash" and positionals(args)[:1] in (["drop"], ["clear"]):
         return THROWS_AWAY
     if call.sub in ("checkout", "switch") and (
-        "f" in letters or any(abbreviates(a, ("--force", "--discard-changes"), 4) for a in args)
+        "f" in letters or any(abbreviates(a, ("--force", "--discard-changes"), 3) for a in args)
     ):
         return THROWS_AWAY
     if call.sub in ("checkout", "restore"):
         staged_only = call.sub == "restore" and (
             ("S" in letters or any(abbreviates(a, ("--staged",), 4) for a in args))
-            and not ("W" in letters or any(abbreviates(a, ("--worktree",), 4) for a in args))
+            and not ("W" in letters or any(abbreviates(a, ("--worktree",), 3) for a in args))
         )
         if not staged_only and EVERY_FILE & set(positionals(args, ("--source", "--conflict"), "s")):
             return DISCARDS_ALL
@@ -773,6 +815,7 @@ def git_problem(command: str, depth: int = 0) -> str | None:
     with it; and -n, --no-verify or --amend on it.
     """
     refused = policy()["bash"]["git_refused"]
+    known = variables(command)
     for group in pipelines(split_shell(command)[0]):
         text = "\n".join(head + "\n" + body for head, body, _ in group)
         for k, (head, body, _) in enumerate(group):
@@ -797,16 +840,17 @@ def git_problem(command: str, depth: int = 0) -> str | None:
                 elif call.sub == "apply":
                     return APPLIES
                 elif call.sub == "push":
-                    if problem := push_problem(argv(call.args)):
+                    if problem := push_problem(spelled(argv(call.args), known)):
                         return problem
-                elif problem := discard_problem(call):
+                elif problem := discard_problem(call, spelled(argv(call.args), known)):
                     return problem
                 elif call.sub == "commit":
                     if depth or not call.plain or not alone(command):
                         return COMMIT_PLAINLY
-                    if not all(map(prints_a_heredoc, substitutions(head))):
-                        return SUBSTITUTED_COMMIT
-                    if problems := commit_flag_problems(argv(call.args)):
+                    form = commit_form(command)  # the one form the commit gate reads the same way (ADR 0028)
+                    if form is None or form[0][:2] != ["git", "commit"]:
+                        return COMMIT_FORM
+                    if problems := commit_flag_problems(form[0][2:]):
                         return problems[0]
     return None
 
@@ -834,6 +878,31 @@ RECIPE_ALONE = (
     "phase 0 gate's three runs of `just check` did, and record.py files a `just verify` result only from the bare "
     "recipe, which P0-14's red run with `2>&1` wasn't."
 )
+
+
+# A read-only agent's command in a form the guard reads for certain, so the words it judges are the words each program
+# gets: one line of plain words, text in single quotes, or in double quotes without $, backquotes or backslashes,
+# joined by |, &&, || or ;, with no redirection but 2>&1 or one to /dev/null. Three rounds of the phase 0 gate found
+# shell syntax that the guard's scanner misread (comments, $'...', braces, variables, heredocs), and ADR 0028 has these
+# agents refuse it instead.
+PLAIN_WORD = r"""(?:[A-Za-z0-9_./:=@%+,^~*?\[\]-]|'[^'\n]*'|"[^"$`\\\n]*")+"""
+PLAIN_REDIRECT = r"(?:2>&1|[12]?>[ \t]*/dev/null)"
+PLAIN_COMMAND = rf"[ \t]*(?:{PLAIN_WORD}|{PLAIN_REDIRECT})(?:[ \t]+(?:{PLAIN_WORD}|{PLAIN_REDIRECT}))*[ \t]*"
+PLAIN = re.compile(rf"{PLAIN_COMMAND}(?:(?:\|\||&&|\||;){PLAIN_COMMAND})*")
+QUOTED_TEXT = re.compile(r"'[^']*'|\"[^\"]*\"")
+PLAIN_ONLY = (
+    "{agent} runs only commands the guard reads for certain (ADR 0028): one line of words, text in quotes without "
+    "$, backquotes or backslashes, joined by |, &&, || or ;, no redirection but 2>&1 or one to /dev/null, and no "
+    "word that starts with a pattern such as *. Read files with Read and search with Grep or Glob."
+)
+
+
+def plain(command: str) -> bool:
+    """Whether a read-only agent's command is in the plain form: a word that starts with a pattern could match a file
+    whose name the program takes for an option, so only a pattern after other text, such as tests/*.py, is plain."""
+    if not PLAIN.fullmatch(command):
+        return False
+    return re.search(r"(?:^|[ \t;|&])[*?\[]", QUOTED_TEXT.sub("q", command)) is None
 
 
 def readonly_refusal(command: str, allowed: list[str], forbid: str, depth: int = 0) -> str | None:
@@ -994,8 +1063,12 @@ def check(event: dict[str, Any]) -> tuple[str, str] | None:
             f"`{path}` holds credentials, and no command may read it. If the task needs a value from "
             "it, ask the person; for the variable names, read .env.example."
         )
+    if unclosed_heredoc(command):
+        return "deny", UNCLOSED_HEREDOC
     readonly = agent in policy()["agents"]["readonly"]
     if readonly:
+        if not plain(raw):
+            return "deny", PLAIN_ONLY.format(agent=agent)
         allowed = rules["verifier_allow"] if agent == "verifier" else rules["readonly_allow"]
         parts = segments(command)
         recipe = any(re.match(r"just\b", part) for part in parts)
