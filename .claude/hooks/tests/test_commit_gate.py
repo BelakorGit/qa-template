@@ -244,6 +244,15 @@ def test_a_negated_option_is_refused(ready: Repo) -> None:
     assert decision(ready.gate("git commit -a -m 'feat(calc): add numbers [P1-01]'")) is None
 
 
+def test_the_subject_is_one_line(ready: Repo) -> None:
+    """The seventh round of the phase 0 gate: git's subject goes on to the first blank line, so a second line
+    before one is part of it, while a carriage return before a blank line is not."""
+    out = ready.gate('git commit -m "feat(calc): add\nnumbers [P1-01]"')
+    assert decision(out) == "deny"
+    assert "on one line with a blank line after it" in reason(out)
+    assert decision(ready.gate("git commit -m 'feat(calc): add numbers [P1-01]\r\n\r\nbody'")) is None
+
+
 def test_a_message_over_several_lines(ready: Repo) -> None:
     message = "feat(calc): add numbers [P1-01]\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
     out = ready.gate(f'git commit -m "{message}"')

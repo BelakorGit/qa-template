@@ -646,6 +646,13 @@ def shell_words(text: str) -> list[Word]:  # noqa: PLR0912, PLR0915
                     else:
                         buf.append(text[i + 1])
                     i += 2
+                elif text[i] == "`" or (text.startswith("$(", i) and not text.startswith("$((", i)):
+                    # read whole: a quote inside doesn't end the string, as in "$(dirname "/tmp/a b")", which the
+                    # seventh round found read as two words
+                    close = backquote_end(text, i + 1) if text[i] == "`" else substitution_end(text, i + 2) + 1
+                    buf.append(text[i:close])
+                    line += text.count("\\\n", i, close)
+                    i = close
                 else:
                     buf.append(text[i])
                     i += 1
@@ -859,7 +866,7 @@ def _past_substitution(found: list[Word], i: int) -> int:
     """Just after the `)` or backquote that closes the substitution whose `$(` or backquote is found[i]."""
     if found[i].text == "`":
         j = next((j for j in range(i + 1, len(found)) if found[j].op and found[j].text == "`"), len(found))
-        return j + 1
+        return min(j + 1, len(found))  # an unclosed one runs to the end
     depth = 0
     for j in range(i, len(found)):
         if found[j].op and found[j].text in ("$(", "("):
@@ -880,13 +887,23 @@ def _word_end(found: list[Word], i: int) -> int:
             return i
 
 
+# What `-C` gets for the project's folder; the guard's chdir takes it for the folder git works in from there
+TOPLEVEL = "$(git rev-parse --show-toplevel)"
+
+
 def _git_options(found: list[Word], i: int) -> tuple[int, list[str], list[str]]:
     """Where git's subcommand stands after its own options from found[i], and the `-c` settings and folders (`-C`,
     `--work-tree`) among them. Each option and its value is passed over whole, with a substitution in it, as in
     `git -C $(...) commit` or `-c x=$(...)`, which the sixth round of the phase 0 gate found hid the commit after it."""
     configs: list[str] = []
     chdir: list[str] = []
-    while i < len(found) and not found[i].op and found[i].text.startswith("-"):
+    while i < len(found):
+        if found[i].op and found[i].text not in ("(", ")", "$(", "`") and i + 1 < len(found):
+            # a redirection and its target, as in `git 2>/dev/null commit` (the seventh round)
+            i = _word_end(found, i + 1)
+            continue
+        if found[i].op or not found[i].text.startswith("-"):
+            break
         option, end = found[i].text, _word_end(found, i)
         if option.startswith("--work-tree="):
             chdir.append(option.partition("=")[2] if end == i + 1 else "$(")  # a folder the guard can't know
@@ -895,6 +912,8 @@ def _git_options(found: list[Word], i: int) -> tuple[int, list[str], list[str]]:
         elif option in GIT_OPTIONS_WITH_VALUE and end == i + 1 and end < len(found):
             value, end = found[end].text, _word_end(found, end)
             whole = end == i + 2  # no substitution glued to the value, as in `-c core.hooksPath=$(...)`
+            if " ".join(w.text for w in found[i + 1 : end]) == f"$( {TOPLEVEL[2:-1]} )":
+                value, whole = TOPLEVEL, True  # `-C $(git rev-parse --show-toplevel)`, which names the project's folder
             if option == "-c":
                 configs.append(value if whole else f"{value}$(")  # the key stays known
             elif option in ("-C", "--work-tree"):
@@ -903,19 +922,37 @@ def _git_options(found: list[Word], i: int) -> tuple[int, list[str], list[str]]:
     return i, configs, chdir
 
 
+def hidden_git_commit(text: str) -> bool:
+    """Whether a word the guard can't read, a variable, `$(...)` or backquotes, stands where git's name does before
+    the word commit, with only git's own options between, as in `$GIT commit`, `${GIT:-git} -C x commit` or
+    `git $opts commit`. A commit hidden any other way, as through an alias, a function, xargs or a subcommand in a
+    variable, is a minor (ADR 0028): no reading of free shell finds them all, and CI and the person's merge see what
+    such a commit holds."""
+    found = shell_words(text)
+    for k, word in enumerate(found):
+        if (word.op and word.text in ("$(", "`")) or (not word.op and re.search(r"[$`]", word.text)):
+            i = _git_options(found, _word_end(found, k))[0]
+            if i < len(found) and not found[i].op and found[i].text == "commit":
+                return True
+    return False
+
+
 def git_calls(text: str) -> list[GitCall]:
     """The git commands in one command's words, wherever `git` stands: after a wrapper such as `time`, in a group,
     or after git's own options. An alias is resolved, so `git ci` is a commit when `ci` stands for commit."""
     found = shell_words(text)
     calls: list[GitCall] = []
+    first = _word_end(found, 0) if found else 0
+    if first and not found[first - 1].op and re.search(r"(^|/)git-commit$", found[first - 1].text):
+        # git's own program for a commit, by its path, as in `$(git --exec-path)/git-commit` (the seventh round)
+        calls.append(GitCall("commit", found[first:], plain=False))
     for k, word in enumerate(found):
         if word.op or (word.text != "git" and not word.text.endswith("/git")):
             continue
         i, configs, chdir = _git_options(found, k + 1)
-        if i >= len(found) or (found[i].op and found[i].text not in ("$(", "`")):
-            continue
-        # `$(` or the backquote where the subcommand is a substitution; with one glued on, as in `git push$(x)`, the
-        # subcommand is read as written
+        if i >= len(found) or found[i].op:
+            continue  # no subcommand, or one from a substitution, which the guard can't read (a minor, ADR 0028)
+        # with a substitution glued on, as in `git push$(x)`, the subcommand is read as written
         sub, args = found[i].text, found[_word_end(found, i) :]
         alias = None if sub in GIT_BUILTINS else git_alias(sub, configs)
         if alias and alias.startswith("!"):

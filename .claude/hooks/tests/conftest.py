@@ -73,6 +73,9 @@ class Repo:
             cwd=self.root,
         )
         assert res.returncode in (0, 1), res.stderr
+        # A hook that crashes exits 1 too, and Claude Code then blocks the tool (onFailure), so an allowed case
+        # passes only if the hook ran to its end (the seventh round's patch crashed on an unclosed backquote)
+        assert "Traceback" not in res.stderr, res.stderr
         self.stdout = res.stdout
         lines = [ln for ln in res.stdout.splitlines() if ln.startswith("{")]
         return json.loads(lines[-1]) if lines else {}
