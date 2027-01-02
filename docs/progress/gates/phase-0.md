@@ -1,11 +1,11 @@
 # Phase 0 exit gate
 
-**Status: BLOCKED (sixth round, 2027-01-01).** Every check is green and the product passes, but in the builder kit 6 blockers
-and 5 majors are open, judged by ADR 0028 as amended. Of round 5's ten findings, 18, 24, 7a, 28, 29, 30 and 31 are closed as reported,
-23 and 32 are minors now, and 25 is open through other forms. Of the other ten findings open now, eight are regressions of this
-patch, at least in part. Judged: main at fdd3ebe. The first round (2026-12-30) read the phase's diff, `1c41a6b..c9dfb87`; the second what changed
-up to 9d735fd (PRs #29, #30 and #31); the third the kit's changes up to 31dc341 (PRs #32 and #33); the fourth up to 3807b8f (PR #35,
-with ADR 0028); the fifth up to 7c427c3 (PR #37); the sixth the kit's changes since (PR #39, which amends the ADR again). The product
+**Status: BLOCKED (seventh round, 2027-01-02).** Every check is green and the product passes, but in the builder kit 6 blockers
+and 6 majors are open, judged by ADR 0028 as amended. Of round 6's eleven findings, 33 to 37 and 39 to 42 are closed as reported, 38
+is closed except in commands that hold the word commit (now in 48), and 25 is open through other forms. Eight of the other eleven findings are regressions of this patch. Judged: main at 5fcc43a. The
+first round (2026-12-30) read the phase's diff, `1c41a6b..c9dfb87`; the second what changed up to 9d735fd (PRs #29, #30 and #31); the
+third the kit's changes up to 31dc341 (PRs #32 and #33); the fourth up to 3807b8f (PR #35, with ADR 0028); the fifth up to 7c427c3 (PR
+#37); the sixth up to fdd3ebe (PR #39); the seventh the kit's changes since (PR #41, which amends the ADR a third time). The product
 hasn't changed since round 2.
 
 ## Checks
@@ -13,13 +13,13 @@ hasn't changed since round 2.
 | Check | Command | Result |
 | --- | --- | --- |
 | Tasks done | `python3 .claude/hooks/checks.py phase 0` | P0-01 to P0-12 and P0-14 done |
-| `just check` in CI on main | `gh run view 53200451218` | green at fdd3ebe (workflow `check`, then the history scan) |
-| Builder kit in CI | `gh run view 53200451250` | green at fdd3ebe (`claude-config`) |
-| Windows in CI | `gh run view 53023566188` | green at 9d735fd (`check-windows`, by hand): 316 passed, 5 skipped. Not run at fdd3ebe; since then only the kit, AGENTS.md, CLAUDE.md and docs changed |
+| `just check` in CI on main | `gh run view 53219851329` | green at 5fcc43a (workflow `check`, then the history scan) |
+| Builder kit in CI | `gh run view 53219851127` | green at 5fcc43a (`claude-config`) |
+| Windows in CI | `gh run view 53023566188` | green at 9d735fd (`check-windows`, by hand): 316 passed, 5 skipped. Not run at 5fcc43a; since then only the kit, AGENTS.md, CLAUDE.md and docs changed |
 | Runner image in CI | `gh run view 53021553210` | green at c03c5a3, with both scripts parsed by bash 3.2; nothing in its path filter changed since |
-| `just check` three times | verifier, 2027-01-01, the bare recipe | exit 0, 0 and 0 at fdd3ebe, by its report; each run 321 framework tests and 800 kit tests passed, none failed or skipped. Its first attempt overlapped two runs (exit 0 too), which don't count; it then ran three new ones, one at a time. In each, the sandbox refused registry.npmjs.org, and no check failed |
-| `qakit doctor` on a fresh clone | `git clone` from GitHub, then `uv run --directory <clone> qakit doctor` | exit 0 at fdd3ebe, without `just setup`; uv's cache was warm |
-| What the sandbox hides (for 29) | `rg -uuu -l --max-depth 2 QA_PROBE_MARKER .`, once, in the main session | lists neither `secrets/probe.txt` nor `.env.probe`. `.env.probe` gave "Permission denied": the sandbox puts a null device in its place. ADR 0028 expected it to be listed |
+| `just check` three times | verifier, 2027-01-02, the bare recipe, one at a time | exit 0, 0 and 0 at 5fcc43a, by its report; each run 321 framework tests and 875 kit tests passed, none failed or skipped. These are a second set. In the first, run 1 was green and run 2 red: uv got 'No space left on device' in `test_adding_and_deleting_an_empty_plugin_keeps_the_workspace_syncing`, as the main session's clones took 2.4 GB of `/tmp`, which holds 5.9 GB. The plan says a red run isn't repeated until it passes; the space was freed and, after the person typed `/phase-gate 0` again, three new runs were made. In each, the sandbox refused registry.npmjs.org, and no check failed |
+| `qakit doctor` on a fresh clone | `git clone` from GitHub, then `uv run --directory <clone> qakit doctor` | exit 0 at 5fcc43a, without `just setup`; uv's cache was warm |
+| What the sandbox hides (for 29), sixth round | `rg -uuu -l --max-depth 2 QA_PROBE_MARKER .`, once, in the main session | lists neither `secrets/probe.txt` nor `.env.probe`. `.env.probe` gave "Permission denied": the sandbox puts a null device in its place. ADR 0028 expected it to be listed |
 | Kernel coverage, mutmut | not run | the skill starts them at phase 1, and pytest-cov and mutmut aren't installed |
 | Removal matrix | not run | starts at phase 3 |
 | Superseded run cancelled | not shown | #25 and #27 were closed and new pull requests opened, so no two runs shared a group; tests pin the settings |
@@ -70,6 +70,12 @@ Sixth round, `git diff 7c427c3 origin/main -- .claude AGENTS.md CLAUDE.md docs/a
 | --- | --- | --- | --- |
 | The kit | changes requested: 4 blockers, 6 majors, 6 minors | changes requested: 3 blockers, 5 majors, 6 minors | changes requested: 4 blockers, 7 majors, 5 minors |
 
+Seventh round, `git diff fdd3ebe origin/main -- .claude docs/adr` (PR #41):
+
+| Part | code-reviewer | pattern-reviewer | security-reviewer |
+| --- | --- | --- | --- |
+| The kit | changes requested: 6 blockers, 2 majors, 9 minors | changes requested: 2 blockers, 10 majors, 9 minors | changes requested: 6 blockers, 5 majors, 5 minors |
+
 Every reviewer reported reading all of its part. Where reviewers rated one finding differently, the highest rating stands.
 "Probed" means the main session gave the command or source to the kit's own functions (`bash_guard.check`, `parse_commit`,
 `weakened`) and read the verdict; no probed command was run. From the third round on the reviewers only read, and the main session
@@ -84,41 +90,82 @@ probed the blockers and majors, each time against the new kit and the one of the
   by the check for hidden programs. 18 of them name their program (37, 38), 6 run one from a variable, which the ADR means to refuse,
   and 2 weren't sorted.
 
-### Still open: 6 blockers and 5 majors
+In the seventh round it did the same again, with both kits in clones:
+- bash 5.3.9 ran 24 of the forms below with a stand-in `git` that only prints its words: git gets `commit -n` in 23, and in the
+  last `git-commit` gets `-n`;
+- about 8,800 accepted commands in the reviewers' form and 14,300 in the commit form showed no difference from bash. Of the random
+  scripts that the new kit lets through, fdd3ebe's kit refused only some, each with its hidden-program message;
+- of the 4,117 different Bash commands that this project's sessions have used, none is newly refused, 28 pass again, and the check for
+  hidden programs refuses none;
+- the new tests ran on fdd3ebe's kit: of the 76 new cases 58 fail there and 18 pass. Of the 18, 11 are commands that must
+  keep passing, and 7 are refusals that the old kit had too;
+- 15 of the new rules were taken out of a copy one at a time, and four of the kit's test files run each time: 9 were noticed, 6 weren't
+  (53 and the seventh round's minors).
 
-All are in the builder kit. "Regression" means against the kit at 7c427c3, by the ADR's rule: refused there and let through now, or an
-ordinary command let through there and refused now. The guard results are for the hooks alone. `⏎` stands for a new line.
+### Still open: 6 blockers and 6 majors
+
+All are in the builder kit. "Regression" means against the kit at fdd3ebe, by the ADR's rule: refused there and let through now, or an
+ordinary command let through there and refused now. The guard results are for the hooks alone. `⏎` stands for a new line, and `$GIT` for
+a variable that holds git.
 
 | # | Severity | Where | Finding | Evidence |
 | --- | --- | --- | --- | --- |
-| 25 | blocker | `_lib.py:849`, `:857`; `bash_guard.py:633`, `:637`, `:877`, `:879` | The reported spellings are refused, but commits still pass both hooks, `-n` included, though ADR 0028 says none does. (1) An ordinary form: `git -C $(git rev-parse --show-toplevel) commit -m 'x'`. An unquoted `$(` ends the words of the git call, so no commit is seen; `git $(echo commit)` and `git -c user.name=$(whoami) commit` are the same, and so are `git -C $(...) push --force` and `reset --hard`. Quoted, all are refused. (2) `${GIT:-/usr/bin/git} commit`: the word is cut at its last `/` before the `$` is looked for. (3) A program after something `command_word` doesn't skip: `g() { $GIT commit ...; }`, `>/dev/null $GIT commit`, `time -p $GIT commit`, `case x in x) $GIT commit`. (4) `xargs /usr/bin/git`, `xargs $GIT`, `alias g=/usr/bin/git`. Older than this diff. The code-reviewer rates it a blocker, the other two a major as in round 5. Fix: take an unquoted substitution as one unknown word, and find the program where a command starts (`starts_a_command` knows most of these places). | probed; bash's side run for three forms |
-| 33 | blocker, regression | `_lib.py:1053` | A redirection's target followed by a line continuation counts as finished: in `git commit -m '...' > /tmp/x\⏎-a`, bash writes `/tmp/x-a` and git gets no `-a`, while both hooks read `-a`. The gate then no longer reports changed files that aren't staged (`commit_gate.py:87`), so git commits other content than was verified, the effect of 24. Round 5's gate read it right. The new test covers only `> /tmp/x'-a'`. Fix: after a target, want a blank or the end. | probed on both gates; bash's side run |
-| 34 | blocker, regression | `_lib.py:1070` | The rule on `~` looks at one piece of a word, and a line continuation now splits a word into pieces. In `git commit -m '... [P0-13]' -m x=\⏎~`, and with `--trailer` or `x=a:\⏎~`, git gets the home folder's path where both hooks read `~`. The effect is small, as only the body, the author or a trailer can change. Its `=~` and `:~` halves have no test. Fix: refuse a continuation inside a word, which closes 33 too. | probed; bash's side run |
-| 35 | blocker, partly a regression | `bash_guard.py:1008`, `:1058` | An empty word slips through the lists, as the words are joined with blanks and matched with `\s+`. Reviewers: `python3 '' .claude/hooks/checks.py next` passes, and python runs the `__main__.py` of the current folder instead, such as the one in `packages/qakit/src/qakit/cli`. Verifier, a regression: `gh run '' view --job 456 --web` passes, as the check now wants `view` among the first two words; gh still runs `run view`. Fix: refuse an empty word before the list is matched. | probed; python run with a harmless file, gh with a repository that doesn't exist |
-| 36 | blocker by the ADR's letter | `_lib.py:1019` | `command.strip()` takes more than bash's blanks: after `git commit -m '... [P0-13]'`, a carriage return or a no-break space stays in the message or becomes one more path, and the hooks don't see it. No harmful effect was found: git refuses the path unless a file has that name. Older than this diff. The security-reviewer rates it a blocker, the other two a minor. Fix: `strip(" \t\n")`. | probed; bash's and git's side run |
-| 37 | blocker, regression | `bash_guard.py:867` | `hidden_program` refuses everyday commands, because it splits with `shlex` and takes the wrong word for the program. Substitutions in assignments: `dir=$(dirname "$f")`, `x=$(cat $f)`, `i=$(( $i + 1 ))`, `files=("$a" "$b")`. Arithmetic: `if (( $n > 3 )); then ...`. A case pattern on a line of its own. A redirection first: `2>"$log" ls`. After `timeout`, `env`, `nice` and the like, a `$` in any argument: `timeout 60 uv run pytest "$f"`, `timeout 5 awk '{print $1}' f`, `timeout 600 just check-kit > "$S/log"`. The pattern-reviewer rates it a blocker, the others a major. No such command is in `test_allowed`. | probed |
-| 38 | major, regression | `bash_guard.py:877`, `:904` | Two more checks of 25 match text rather than programs. `xargs` with the word git anywhere after it: `git ls-files \| xargs grep -l git`, and the commit `git commit -m 'fix(kit): stop xargs from hiding git [P0-13]'`. The word git in any program's arguments with a `$` after it: `grep -n git "$f"`, `echo git $x`. Fix: judge only where xargs or git is the program. | probed |
-| 39 | major, regression | `bash_guard.py:140` | The fix of 29 tries every tail of a short option's word. So `git log -Ssecrets -- packages`, `uv run pytest -kmask_secrets`, `rg -g'!.env' KEY` (which leaves the file out) and `git commit -am'fix(secrets): ...'` are refused as reading credentials, for reviewers too. Fix: judge the tail only for options that take a file, such as `-f`. | probed |
-| 40 | major, regression | `_lib.py:762`, `:486` | The fix for `"$((1 << 2))"` counts parentheses in quotes too. After `echo "$((1 + $(grep -c '(' f)))"` everything up to the end is one command, so `cd packages; rm -rf qakit` after it passes; round 5's kit refused it. It is the effect of 28 again, in a rarer form. Fix: skip quotes and nested `$(...)` in `_arithmetic_end`, and read `$((` as arithmetic only where it ends in `))`. | probed |
-| 41 | major, regression | `bash_guard.py:181` | A well-formed heredoc in `<(...)` is refused as never closed: `diff <(cat <<'EOF'⏎a⏎EOF⏎) README.md`. `_split` keeps a heredoc's text in the head inside `$(...)` but not inside `<(...)`. | probed |
-| 42 | major | `test_commit_gate.py:241` | 30 again: the assertion on `-a --no-all` can't fail. The line before changes a file, so the gate refuses for the missing verify run, whatever the options are. The guard's test does prove the rule. Fix: assert the reason. | read by two reviewers |
+| 43 | blocker, regression | `bash_guard.py:1021` | The word commit is looked for only in the code at hand, not in the whole command. In nested code without the word, the check is off though the command holds it: `c=commit; echo "$(git $c -n -m 'x')"`, `export c=commit; bash -c 'git $c -n -m x'`, `echo commit -n -m x \| xargs sh -c 'git "$@"' _`, and a heredoc for bash. Found by all three. Fix: look once, in the whole command, and hand the answer down. | probed; bash's side run |
+| 44 | blocker, regression | `bash_guard.py:883`, `:889`, `:922` | The program that a wrapper runs is missed, where the old kit refused any `$` after a wrapper and any git after xargs. (1) A second wrapper from the other list: `timeout 60 nohup $GIT commit -n`, `env time $GIT commit`. (2) Options in a group or shortened: `timeout -vk 5 10 $GIT commit`, `timeout --sig KILL 5 $GIT commit`, `xargs -rn 4 git`. (3) `env - $GIT commit`, `sudo A=1 $GIT commit`. (4) `xargs env git`, `xargs timeout 5 git`. (5) `env -S "$GIT commit -n"`. (6) A wrapper right after a parenthesis: `(env $GIT commit -n)`. The pattern-reviewer rates it a major, the other two a blocker. | probed; bash's side run for most |
+| 45 | blocker, regression | `bash_guard.py:886`, `:969`, `:973` | Three more places hide the program: `(($GIT commit -n -m x); true)` is taken for arithmetic, though it is two subshells; `x='(a' $GIT commit -n` for an array, as the quotes are gone by then; and `alias g=$(command -v git)⏎g commit -n` has lost the alias's value. Rated a blocker and a major. | probed; bash's side run |
+| 25 | blocker | `_lib.py:915`; `bash_guard.py:962`, `:964` | The reported forms are refused, but commits still pass both hooks, `-n` included. The plainest needs no variable: `git 2>/dev/null commit -n -m 'x'`. A redirection between git and its subcommand ends the reading, for `push --force` and `reset --hard` too. Others: `git -C "$(dirname "/tmp/a b")" commit -n`; `case $(uname -s) in Linux) $GIT commit`; a pattern with a space in it or before its `)`; `function g () { $GIT commit; }`; `>"my file" $GIT commit`; `coproc`. Older than this diff. Fix for the first: pass over a redirection and its target. | probed; bash's side run |
+| 46 | blocker, regression | `bash_guard.py:143` | The narrower rule of 39 lets files be named again, for reviewers too: a digit in the group (`grep -i3f.env.local x README.md`, `file -b0f.env.local`, `sed -n1f.env.local x`), a glob (`rg -g'*.env.local' KEY`, and such a glob does reach a hidden file, tried with a harmless one), `"$PWD"` before the path (`-f"$PWD"/secrets/key`), and a bare folder (`tar -Csecrets ...`). The sandbox hides these files where it runs; the devcontainer has none. The security-reviewer rates it a blocker, the other two a major. Fix: let the group hold digits, and leave out only search options such as `-S`, `-G`, `-k` and a `-g` that starts with `!`. | probed |
+| 47 | blocker | `policy.toml:116` | `cd` is on the reviewers' list and the entry for `checks.py` is a relative path, so `cd scratch && python3 .claude/hooks/checks.py next` runs whatever file has that name there, and `cd scratch/repo && git status` reads that repository's git config, which can name a program. It takes a clone or file that is already there. Older than this diff, and the same effect as 35. Found by the security-reviewer alone. Fix: take `cd` off the list. | probed in the guard |
+| 48 | major, regression | `bash_guard.py:290`, `:392`, `:1025` | In a command that holds the word commit, ordinary ones are newly refused as hiding a program: `"$HOME/.local/bin/uv" run pytest -k commit` and `"$TMPDIR/venv/bin/python" x.py commit` (the name is plain, only the folder isn't); `command -v "$tool" \|\| echo "the commit hook needs $tool"`; `grep -rn git $(git ls-files docs) \| grep commit`; ``echo `which git`; echo commit``; `files=($(git diff --name-only) "$x"); echo "commit ${files[@]}"`. `grep -rn git "$dir" \| grep commit`, the rest of 38, was refused before too. None of this project's real commands is hit. | probed |
+| 49 | major, regression | `_lib.py:902` | As the call after an unquoted substitution is seen now, `git -C $(git rev-parse --show-toplevel) checkout -b task/P1-02` and `... restore --staged pkg/calc.py` are refused as writes in an unknown folder. The quoted forms were refused before. Fix: take `$(git rev-parse --show-toplevel)` for the project's folder, or judge only words that can be paths. | probed |
+| 50 | major, regression | `bash_guard.py:652` | `$(git --exec-path)/git-commit -n -m x` passes, as the word commit doesn't count after a hyphen. The plain path `/usr/lib/git-core/git-commit` passes in both kits. Fix: let the word and `git_calls` know `git-commit`. | probed; bash's side run |
+| 51 | major | `policy.toml:115` | gh's `--jq` is refused because it can print the environment, but `cat /proc/self/environ` prints all of it, for reviewers and the verifier too. Older than this diff. Whether it holds a token wasn't looked at. | probed |
+| 52 | major, regression | `_lib.py:281`; `bash_guard.py:130` | With `<(...)` kept whole, the check on credential files no longer sees `eval` in it: `diff <(true; eval 'cat .env.local') x`. The same in `$(...)` passed before. The sandbox hides the file. | probed |
+| 53 | major | `test_words_as_bash_reads_them.py:170` | The rest of 34: the `=~` and `:~` halves of the commit's rule on `~` still have no test, as both new cases hold a line continuation, which is refused first. With the two halves taken out, all four of the kit's test files on commands pass. Fix: add `-m x=~` and `--trailer x=a:~`. | shown by mutation |
+
+Two findings of the reviewers don't hold, by the main session's checks. The person can overrule this:
+- blocker, security-reviewer: a reviewer's `grep --filter=...` runs a program and `--save-config` writes a file, as `grep` is ugrep in
+  Claude Code's shell. Its `grep` is a function that hands those options, and `--config`, `--pager` and `--view`, to GNU grep, which
+  refuses them: tried, and nothing ran or was written. The kit doesn't control that function, so a line in `writing_option` would be safer;
+- major, pattern-reviewer and security-reviewer: an apostrophe in the comment of `$((ls) # don't⏎)` hides a later `cd`. The guard does
+  lose it, but bash 5.3.9 refuses such a command with a syntax error and runs nothing, and the same goes for four relatives.
 
 What they have in common:
-- The two certain forms: 33 and 34 come from one new freedom, a line continuation inside a word, which Claude Code doesn't write. With
-  it refused again, and with 35 and 36 each a line or so, both forms would hold, as far as the fuzzing and the reviews can tell.
-- 25, 37 and 38 are one problem. Whether a program is hidden is judged with `shlex`'s words, which know neither `$(...)` nor where a
-  command starts, so the check both misses programs and refuses ordinary ones.
-- The tests name what must be refused and hardly any everyday command that must pass. That is why 37, 38 and 39 went unseen.
+- The form for `git commit` holds: no reviewer and no random command found a misreading in it. So does the reviewers' form; 46 and 47
+  are about what its list allows.
+- 25, 43, 44, 45, 48 and 50 are one problem, the same as 25, 37 and 38 in the round before: finding a hidden commit in free shell. This is
+  the fourth round in which closing some forms left or opened others, now with fewer ordinary commands hurt.
 
 For the person to decide:
-- how the guard looks for a hidden program. Recommended: only in a command that contains the word `commit`, and there refuse a
-  substitution or variable where a program or git's subcommand can stand. Of the 26 real commands that the check refuses, 24 don't have
-  that word. What is lost is a commit whose word `commit` is itself put together from pieces, which is evasion. The other way is to
-  teach the check where commands start, which is more scanner;
-- whether 36, and the small effects of 34, stay blockers by the ADR's letter. Each has a one-line fix, so the rule needn't change;
-- what ADR 0028 and policy.toml say about `.env.*`: the sandbox did hide `.env.probe` here, so both can say so;
-- as in the earlier rounds, the fix comes as a kit patch that the person applies. None was made here. A list of everyday commands in
-  `test_allowed`, such as the ones in 37 to 39, would catch the next over-refusal before the gate does.
+- whether the main session has to stop every hidden commit. Recommended: no. ADR 0028 already says that the guard catches mistakes
+  there, and that scripts, aliases and functions commit past the gate; its sentence that no commit does can't be kept in free shell.
+  Then a hidden commit is a minor, like the other misreadings, 25, 43, 44, 45 and 50 stop blocking, and the kit can go back to a short rule: refuse a program
+  or subcommand in a variable when the word commit follows it in the same command, which also ends 48. The plain
+  `git 2>/dev/null commit` should be fixed in any case, as someone could write it by mistake. What is lost: such a commit could reach a
+  task branch without the gate's records. CI and the person's merge still see its content;
+- or, to keep the promise, to enforce it in git instead of in the shell's text: by git's documentation its
+  `reference-transaction` hook runs for every command that updates a ref and can refuse it, so presumably for a commit with `-n` too.
+  That is an idea and wasn't tried;
+- 46, 47, 49, 51, 52 and 53 need small fixes either way;
+- as in the earlier rounds, the fix comes as a kit patch that the person applies. None was made here.
+
+### Findings of the sixth round
+
+State after PR #41.
+
+| # | Finding | State |
+| --- | --- | --- |
+| 25 | Commits that pass both hooks | the reported forms are fixed; open through others |
+| 33 | `-a` after a redirection's continued target | fixed |
+| 34 | A continued `~` | fixed; its two halves still have no test (53) |
+| 35 | Empty words in the lists | fixed |
+| 36 | `strip()` took more than bash's blanks | fixed |
+| 37 | Everyday commands refused | fixed as reported; others in 48 |
+| 38 | xargs and git matched as text | fixed outside commands that hold the word commit; the rest is in 48 |
+| 39 | Every tail of a short option's word was tried | fixed as reported, with 46 as its cost |
+| 40 | A quoted parenthesis in `"$((...))"` hid a later cd | fixed |
+| 41 | A heredoc in `<(...)` was refused | fixed; it caused 52 |
+| 42 | An assertion that couldn't fail | fixed |
 
 ### Findings of the fifth round
 
@@ -238,7 +285,9 @@ messages that hold `"round #3"` or `"a && b"`, a reviewer's `> /dev/null` and qu
 over-refusals (`"$((1 << 2))"`, `for ((...; i<<=1))`, a quoted heredoc that shows `cat <<EOF`, `PYTHON = str(1)` under `PY` outside
 `$(...)`, `tee` with `$(date)` in the text, `gh run list -w`, a message that ends in a backslash), `(( a << b ))` before a continued
 line, `git commit --e`, `> /tmp/x'-a'` (all probed again), `WORD_BREAK`, the second backquote loop, pytest's two leftover checks, and
-the four edits of the ADR's "Blueprint change" that didn't fit.
+the four edits of the ADR's "Blueprint change" that didn't fit. PR #41: gh's `--jq` and `--template`, `git diff --name-only | xargs git add`, the
+subject with a vertical tab or U+2028, `COMMIT_SHORT_PICKS`, the doubled pattern for git, and what the ADR and policy.toml say about `.env.*`
+(all probed or read again).
 
 Product code and tests:
 - `Ocp-Apim-Subscription-Key` and `x-functions-key` aren't masked (`redaction.py:14`; at the latest in P1-11).
@@ -278,17 +327,28 @@ Builder kit:
   `echo $(case x in x) rm -rf docs;; esac)`; `(rm -rf docs)# it's`. By the amended ADR, 23 and 32 belong here too.
 - Fifth round: no test fails without the arithmetic and the `${...}` branches of `join_continuations` and `substitution_end` (switched
   off in a copy then; not repeated).
-- Sixth round, let through (probed; older than this diff): the verifier's `gh run view ... --jq env`, which by the security-reviewer's
-  knowledge prints the environment, tokens included (not run); a reviewer's `cat docs/../secrets/key` and `cat .//secrets/key`, which the
-  sandbox stops; `uv run pytest --collect-only -W error::some.module.Name`, which imports the module; `v="${v#'"'}"`, which hides what
+- Sixth round, let through (older than that diff): a reviewer's `cat docs/../secrets/key`, `cat .//secrets/key` and the absolute path, which
+  the sandbox stops; `uv run pytest --collect-only -W error::some.module.Name`, which imports the module; `v="${v#'"'}"`, which hides what
   follows; `{git,commit,-n}`, `git c?mmit`, `git submodule foreach 'git commit ...'`, `trap 'git commit ...' EXIT` and other commits written
   to evade.
-- Sixth round, over-refusals: `git commit -h`; the xargs rule also refuses `git diff --name-only | xargs git add`, which the ADR may mean.
-- Sixth round: the gate takes the subject with `splitlines()`, which also splits at a vertical tab or U+2028, where git doesn't
-  (`commit_gate.py:121`; probed).
-- Sixth round: `COMMIT_SHORT_PICKS` (`_lib.py:985`) is unused; `WRAPPERS`, `COMMIT_LONG` and `COMMIT_SHORT` are lists in scripts, and the
-  pattern for the word git stands twice in `hidden_program`; `a-continued-amend` and `--no-ve\⏎rify` don't prove the continuation rule, which
-  other tests do (read).
+- Sixth round, over-refusal: `git commit -h`.
+- Sixth round: `WRAPPERS`, `COMMIT_LONG` and `COMMIT_SHORT` are lists in scripts; `a-continued-amend` and `--no-ve\⏎rify` don't prove the
+  continuation rule, which other tests do (read).
+- Seventh round, let through by both kits (probed): `env -S 'git commit -n'`, `flock /tmp/l -c 'git commit -n'`, `uv run $GIT commit`,
+  `find . -exec $GIT commit ...`, `/usr/bin/time $GIT commit`, `nohup -- $GIT commit`, `alias g="$GIT"`, `git com$(echo mit)` and a `-c`
+  alias in a variable. The verifier's `just verify ''` and `just check ''` pass, though the ADR says that an empty word is refused;
+  `record.py` doesn't file such a run (read).
+- Seventh round, over-refusals: `gh run list -btask/P0-13` and `-wtest.yml`, as the value's letters are read as options (new; with a space
+  they pass); a case pattern `"$y")` on a line of its own, an array over several lines and `[[ $x =~ ^(commit|push)$ ]]`, where the word
+  commit stands (older); a message with CRLF line ends (read).
+- Seventh round: the gate judges the first line as the subject, while git's goes on to the first blank line (`commit_gate.py:121` and its
+  test say otherwise; read).
+- Seventh round: three functions say where a program stands, each with its own rules (`starts_a_command`, `command_word`,
+  `program_positions`), and `WRAPPERS` and `LEADING_WORDS` don't agree, which is half of 44.
+- Seventh round, tests: `git push$(echo) --force` is refused by another rule; the cases of 37 stand only in commands without the word commit,
+  where the check is off. No test fails without the substitutions' code being left out of `hidden_program`, a redirection
+  with a space before its target, backquotes in arithmetic, a backquote after git's option, or `-C$(...)` (taken out in a copy).
+- Seventh round: the comment at `policy.toml:125` and two docstrings (`bash_guard.py:1142`, `:1164`) don't name gh's two options.
 - Fourth round: the three patterns of PR #35 (`PLAIN_WORD`, `PLAIN_REDIRECT`, `_COMMIT_*`) are in scripts too, as below.
 - `just verify` runs in fixed order on one process until P1-12 adds pytest-randomly and pytest-xdist; it says so now.
 - Section 23 lacks hooks and rules added in this phase.
@@ -302,8 +362,10 @@ Docs:
   text puts four sentences between the guardrail files and "those files", which means them; "and the ruleset on main" in the risk
   table names no place and gives a second "and"; and section 22 counts its records ("The first twenty-three records"), with 0024 to
   0027 missing from the table too. The Decision says that no commit runs past the gate's hook, while the Consequences name scripts,
-  aliases and functions that do. It says that the sandbox doesn't hide `.env.*` files, as does the comment at `policy.toml:102`, but it hid
-  `.env.probe` in this session.
+  aliases and functions that do. Seventh round: line 79 still says without its new limit that a program runs by its name; "Not covered"
+  doesn't name `$GIT push --force`, which the new scope lets through; the third amendment doesn't mention gh's `--jq`; the text for section
+  23 leaves out `<(...)`, redirection targets, xargs and aliases; and that the sandbox hides `.env` files holds for the project's root only,
+  as the `Read` rules name no other folder (read; no file was planted).
 - AGENTS.md: `just test <type>` takes a folder, which four of the types don't have.
 
 ### Open minors from the task Logs
