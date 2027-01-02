@@ -10,7 +10,7 @@ repository before the command runs, so a commit must be the whole command: anyth
 from __future__ import annotations
 
 import pytest
-from conftest import Repo, decision, git
+from conftest import Repo, decision, git, reason
 
 MESSAGE = "'feat(calc): add numbers [P1-01]'"
 
@@ -108,7 +108,6 @@ REFUSED = {
     "a-shortened-message-option": "git commit --mess 'x [P1-01]'",
     "a-group-with-an-unlisted-option": "git commit -uno -m 'x [P1-01]'",
     "git-from-a-substitution": "GIT=$(command -v git); $GIT commit -m 'x [P1-01]'",
-    "git-through-env-and-a-variable": "GIT=git; env $GIT commit -m 'x [P1-01]'",
     "git-in-backquotes": "`command -v git` commit -m 'x [P1-01]'",
     "a-tilde-bash-would-expand": "git commit --author ~ -m 'x [P1-01]'",
     # ... and a line continuation inside a word, which bash takes out (`--amen` is --amend), a redirection target that
@@ -119,8 +118,8 @@ REFUSED = {
     "a-tab-after-commit": "git commit\t-m 'x [P1-01]'",
     "a-newline-before-git": "\ngit commit -m 'x [P1-01]'",
     # The sixth round: a program the guard can't name behind git's own options, in a function, after a redirection,
-    # `time -p`, a case pattern or a wrapper's options, or run by xargs or an alias (25); and a carriage return or a
-    # no-break space at the end, which stays with the message or becomes a path (36)
+    # `time -p` or a case pattern (25); and a carriage return or a no-break space at the end, which stays with the
+    # message or becomes a path (36)
     "a-substitution-as-gits-folder": "git -C $(git rev-parse --show-toplevel) commit -n -m 'x [P1-01]'",
     "a-substitution-in-a-setting": "git -c user.name=$(whoami) commit -m 'x [P1-01]'",
     "a-substitution-in-gits-dir": "git --git-dir=$(pwd)/.git commit -m 'x [P1-01]'",
@@ -136,27 +135,35 @@ REFUSED = {
     "git-by-a-variable-after-time-and-its-option": "time -p $GIT commit -m 'x [P1-01]'",
     "git-by-a-variable-after-a-case-pattern": "case x in x) $GIT commit -m 'x [P1-01]';; esac",
     "git-by-a-variable-after-a-pattern-on-its-own-line": "case x in\n  x) $GIT commit -m 'x [P1-01]';;\nesac",
-    "git-by-a-variable-after-a-wrappers-options": "timeout -s KILL 5 $GIT commit -m 'x [P1-01]'",
     "a-carriage-return-at-the-end": "git commit -m 'x [P1-01]'\r",
     "a-no-break-space-at-the-end": "git commit -m 'x [P1-01]'\u00a0",
     # The seventh round: a redirection between git and its subcommand (25); git-commit by its path (50); nested quotes
-    # in a folder; and a word the guard can't read where git's name stands before commit, whatever comes first (44,
-    # 45). A commit hidden any other way, as through `c=commit; git $c`, xargs, an alias or `git "$@"` in a function,
-    # is a minor since the person's choice after that round (ADR 0028)
+    # in a folder; and a word the guard can't read where a program stands before commit (44, 45). A commit hidden any
+    # other way, as through a wrapper such as env, `c=commit; git $c`, xargs, an alias or `git "$@"` in a function, is
+    # a minor since the person's choices after the seventh and eighth rounds (ADR 0028)
     "a-redirection-before-the-subcommand": "git 2>/dev/null commit -n -m 'x [P1-01]'",
     "a-redirection-before-a-force-push": "git 2>/dev/null push --force origin task/P1-01",
     "two-redirections-before-a-hard-reset": "git 2>&1 >/dev/null reset --hard",
     "git-commit-from-gits-exec-path": "$(git --exec-path)/git-commit -n -m 'x [P1-01]'",
     "git-commit-by-its-path": "/usr/lib/git-core/git-commit -n -m 'x [P1-01]'",
     "a-folder-with-nested-quotes": 'git -C "$(dirname "/tmp/a b")" commit -n -m \'x [P1-01]\'',
-    "git-by-a-variable-after-two-wrappers": "timeout 60 nohup $GIT commit -n -m 'x [P1-01]'",
-    "git-by-a-variable-after-env-and-time": "env time $GIT commit -n -m 'x [P1-01]'",
-    "git-by-a-variable-after-grouped-options": "timeout -vk 5 10 $GIT commit -n -m 'x [P1-01]'",
-    "git-by-a-variable-in-a-subshell-after-env": "(env $GIT commit -n -m 'x [P1-01]')",
     "git-by-a-variable-in-two-subshells": "(($GIT commit -n -m 'x [P1-01]'); true)",
     "git-by-a-variable-after-a-quoted-parenthesis": "x='(a' $GIT commit -n -m 'x [P1-01]'",
     "git-by-a-variable-before-its-options": "$GIT -C . commit -n -m 'x [P1-01]'",
     "gits-options-by-a-variable": "git $opts commit -m 'x [P1-01]'",
+    # The eighth round: a default value with a space (60), git-commit after an assignment or `then`, backquotes in a
+    # folder's double quotes, nohup, and a hook's setting before a subcommand from a substitution (61)
+    "git-from-a-default-with-a-space": "${GIT:-env git} commit -n -m 'x [P1-01]'",
+    "git-commit-after-an-assignment": "X=1 /usr/lib/git-core/git-commit -n -m 'x [P1-01]'",
+    "git-commit-after-then": "if true; then /usr/lib/git-core/git-commit -n -m 'x [P1-01]'; fi",
+    "a-folder-with-backquotes-in-quotes": 'git -C "`dirname "/tmp/a b"`" commit -n -m \'x [P1-01]\'',
+    "git-by-a-variable-after-nohup": "nohup $GIT commit -n -m 'x [P1-01]'",
+    "git-by-a-variable-in-a-function-with-its-keyword": "function g() { $GIT commit -n -m 'x [P1-01]'; }; g",
+    "git-by-a-variable-in-a-function-with-its-keyword-and-a-space": "function g () { $GIT commit -n; }; g",
+    # two subshells in backquotes, which only `$((` could make arithmetic (found while fixing the eighth round)
+    "git-by-a-variable-in-two-subshells-in-backquotes": "echo `(($GIT commit -n -m 'x [P1-01]'); true)`",
+    "git-by-a-variable-in-two-subshells-in-quoted-backquotes": 'echo "`(($GIT commit -n); true)`"',
+    "a-hooks-setting-before-a-hidden-subcommand": "git -c hook.prek-managed-pre-commit.enabled=false $(echo merge) x",
 }
 
 ALLOWED = {
@@ -203,10 +210,14 @@ ALLOWED = {
         "git commit -m \"$(cat <<'EOF'\nx [P1-01]\n\nends in a backslash \\\nEOF\n)\""
     ),
     # The sixth round: commands that the checks for a hidden program refused (37, 38), and words inside a short option
-    # that name no credential file (39); a hidden program is looked for only where the word commit stands
+    # that name no credential file (39)
     "a-substitution-as-gits-folder-outside-a-commit": "git -C $(git rev-parse --show-toplevel) status --short",
     "a-message-that-names-xargs-and-git": "git commit -m 'fix(kit): stop xargs from hiding git [P1-01]'",
     "a-message-joined-to-a-group-that-names-secrets": "git commit -am'fix(secrets): mask them [P1-01]'",
+    "a-message-joined-to-its-option-that-starts-with-secrets": "git commit -m'secrets: mask them [P1-01]'",
+    "a-message-that-starts-with-secrets": "git commit -m 'secrets: mask them [P1-01]'",
+    # an option that git doesn't have ends git's own options, so the variable after it is no hidden subcommand
+    "a-variable-after-an-option-git-lacks": 'git --paginate-all "$x" commit',
     "a-search-of-the-log-for-secrets": "git log -Ssecrets -- packages",
     "xargs-that-runs-grep-for-git": "git ls-files | xargs grep -l git",
     "xargs-that-stages-the-changed-files": "git diff --name-only | xargs git add",
@@ -305,3 +316,23 @@ def test_the_gate_reads_a_redirection_as_no_path(ready: Repo) -> None:
     though bash_guard lets it through and git never sees it."""
     for command in (f"git commit -m {MESSAGE} 2>&1", f"git commit -m {MESSAGE} > /tmp/commit.log"):
         assert decision(ready.gate(command)) is None, command
+
+
+@pytest.mark.parametrize(
+    ("command", "why"),
+    [
+        # The eighth round of the phase 0 gate: the new refusals are refused for their own reason, not another's
+        ("git 2>/dev/null commit -n -m 'x [P1-01]'", "as a Bash command of its own"),
+        ("$(git --exec-path)/git-commit -n -m 'x [P1-01]'", "as a Bash command of its own"),
+        ("X=1 /usr/lib/git-core/git-commit -n -m 'x [P1-01]'", "as a Bash command of its own"),
+        ("${GIT:-env git} commit -n -m 'x [P1-01]'", "Run git by its name"),
+        ("case x in\n  x) $GIT commit -m 'x [P1-01]';;\nesac", "Run git by its name"),
+        ("git $opts commit -m 'x [P1-01]'", "Run git by its name"),
+        ("git 2>/dev/null push --force origin task/P1-01", "No force push"),
+        ("git -c hook.prek-managed-pre-commit.enabled=false $(echo merge) x", "git hook"),
+    ],
+)
+def test_refused_for_its_reason(repo: Repo, command: str, why: str) -> None:
+    out = repo.bash(command)
+    assert decision(out) == "deny", command
+    assert why in reason(out), reason(out)

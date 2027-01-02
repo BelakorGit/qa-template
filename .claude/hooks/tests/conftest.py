@@ -48,6 +48,10 @@ def decision(out: dict[str, Any]) -> str | None:
     return out.get("hookSpecificOutput", {}).get("permissionDecision")
 
 
+def reason(out: dict[str, Any]) -> str:
+    return out.get("hookSpecificOutput", {}).get("permissionDecisionReason", "")
+
+
 class Repo:
     def __init__(self, root: Path) -> None:
         self.root = root

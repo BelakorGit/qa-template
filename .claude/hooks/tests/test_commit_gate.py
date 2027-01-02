@@ -253,6 +253,16 @@ def test_the_subject_is_one_line(ready: Repo) -> None:
     assert decision(ready.gate("git commit -m 'feat(calc): add numbers [P1-01]\r\n\r\nbody'")) is None
 
 
+@pytest.mark.parametrize("mark", ["\u00a0", "\v", "\f", "\u2028"])
+def test_a_blank_is_only_a_blank_to_git(ready: Repo, mark: str) -> None:
+    """The eighth round of the phase 0 gate: git takes only space, tab, carriage return and newline for blanks, so a
+    line of another mark goes on with the subject, and one at the subject's end stays in it."""
+    out = ready.gate(f"git commit -m 'feat(calc): add numbers [P1-01]\n{mark}\nbody'")
+    assert decision(out) == "deny"
+    assert "on one line with a blank line after it" in reason(out)
+    assert decision(ready.gate(f"git commit -m 'feat(calc): add numbers [P1-01]{mark}'")) == "deny"
+
+
 def test_a_message_over_several_lines(ready: Repo) -> None:
     message = "feat(calc): add numbers [P1-01]\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
     out = ready.gate(f'git commit -m "{message}"')

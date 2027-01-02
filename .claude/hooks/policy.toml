@@ -98,15 +98,22 @@ inline_code = ['\bpython(3(\.\d+)?)?\b[^|;&]*\s(-c\b|-(\s|$)|<<)', '\b(perl|ruby
                '(^|\s)(\S*/)?(ba|z|da|k)?sh\b[^|;&]*(\s-[a-zA-Z]*c\b|\s-(\s|$)|<<)']
 # A bare interpreter (no script file) runs the code a heredoc or a pipe feeds it.
 interpreters = '(\S*/)?(python(3(\.\d+)?)?|perl|ruby|node|deno|bun|(ba|z|da|k)?sh)'
-# Credential files no command may read, and a process's files under /proc, such as /proc/self/environ. The sandbox
-# hides the project's .env files and secrets/ from every command through the Read deny rules (the sixth round of the
-# phase 0 gate found `rg -uuu` listing neither `.env.probe` nor `secrets/probe.txt`), and the guard refuses a command
-# that names one: on each word, also in a glob such as `*.env.local`, after `$PWD/` or a `..`, and as the value after a
-# run of short options, as in `grep -i3f.env.local` (the fifth and seventh rounds), but not as a search's text, as in
-# `git log -Ssecrets` or `rg -g'!.env'` (the sixth).
-secret_files = ['(^|/)[*?]*\.env(\.[\w*?\[\]-]+|\*)*$', '^secret(s[*?]*|[*?]+)(/|$)',
-                '^/proc/(?!(cpuinfo|meminfo|version|uptime|loadavg|stat|mounts|filesystems|swaps)$)']
+# Credential files no command may read. The sandbox hides the project's .env files and secrets/ from every command
+# through the Read deny rules (the sixth round of the phase 0 gate found `rg -uuu` listing neither `.env.probe` nor
+# `secrets/probe.txt`), and the guard refuses a command that names one: on each word, as a path joined to the
+# project's folder (`$PWD/`, `..` and `//` worked out part by part), as the value after a run of short options, as in
+# `grep -i3f.env.local` (the fifth and seventh rounds), but not as a search's text joined to its option, such as git
+# log's -S or pytest's -k (the sixth and eighth), and in rg's globs, as in `-g'*.env.local'`. A glob on secrets counts
+# only with a slash after it, so `rg 'secrets?' packages` is a search (the eighth).
+secret_files = ['(^|/)\.env(\.[\w*?\[\]-]+|\*)*$', '^secrets(/|$)', '^secret[s*?]*[*?][s*?]*/']
 secret_files_allow = ['(^|/)\.env\.(example|sample|template)$']
+# A process's files, which hold its environment: /proc itself, and a process's folder by number, self, thread-self, a
+# variable or a glob, but not the rest of /proc, as /proc/net/tcp (the eighth round), nor find's -path value. /dev/fd
+# counts as the link to /proc/self/fd that it is, so `/dev//fd/../environ` is /proc/self/environ
+process_files = ['^/proc/*$', '^/proc/+(self|thread-self|[0-9]+|\$[^/]*|[^/]*[*?\[][^/]*)(/|$)']
+# Reviewers and the verifier read nothing under /proc or /dev/fd, which the guard checks on the path as written and as
+# the machine resolves it, so a link such as /dev/stdin counts (the person chose this after the eighth round)
+readonly_process_files = ['^/(proc|dev/fd)(/|$)']
 # The same files named inside interpreter code
 secret_text = '(?<![\w.-])\.env(\.(?!example\b|sample\b|template\b)[\w-]+)*(?![\w.-])|(?<![\w./-])secrets/'
 # What the read-only subagents may run
