@@ -26,6 +26,7 @@ from pathlib import Path
 from typing import Any
 
 from _lib import (
+    ASSIGNMENT,
     COMMIT_AS_WRITTEN,
     COMMIT_FORM,
     NESTING,
@@ -129,45 +130,136 @@ def runs_code(head: str, body: str, fed: bool) -> bool:
     )
 
 
-def secret_file(command: str, depth: int = 0) -> str | None:
-    """A credential file the command names: a path word, or a path inside code it runs."""
+def secret_file(command: str, depth: int = 0, *, readonly: bool = False) -> tuple[str, bool] | None:
+    """A credential file the command names, a path word or a path inside code it runs, and whether it is a process's
+    file under /proc, or for reviewers and the verifier anything under /proc or /dev/fd (the person chose this after
+    the eighth round of the phase 0 gate)."""
     rules = policy()["bash"]
+    process = rules["readonly_process_files" if readonly else "process_files"]
     for group in pipelines(split_shell(command)[0]):
         text = "\n".join(head + "\n" + body for head, body, _ in group)
         for k, (head, body, _) in enumerate(group):
-            for word in words(head):
-                for part in re.split(r"[=:]", word):
+            said = words(head)
+            searches, rg_globs = search_letters(said), rg_reads_globs(said)
+            for at_word, word in enumerate(said):
+                before = said[at_word - 1] if at_word else ""
+                search, globs = searches[at_word], rg_globs[at_word]
+                # a word's paths split at `=` and `:`, as in `--file=x` and `host:x`, but not at a colon before a
+                # blank, which no list of paths holds, as in a message `secrets: mask them` (the eighth round, 57)
+                for part in re.split(r"=|:(?![ \t\n])", word):
                     path = part.strip("()'\"`<>;,")
                     # also as the value after a short option's letters and digits, as in `grep -i3f.env.local x`
-                    # (the fifth and seventh rounds), but not a search's text, as in `git log -Ssecrets` or `pytest
-                    # -kmask_secrets` (the sixth); `rg -g'!.env'`, which leaves the file out, names none
+                    # (the fifth and seventh rounds), but not a search's text, such as git log's -S or pytest's -k,
+                    # which are options without a value elsewhere, as in `file -kf.env.local` (the eighth)
                     tails, at = [], 2
                     while path.startswith("-") and at < len(path) and path[at - 1].isalnum():
-                        if path[at - 1] in "SGke":
+                        if path[at - 1] in search:
                             break
                         tails.append(path[at:])
                         at += 1
-                    for candidate in map(project_path, (path, *tails)):
+                    is_glob = globs and (
+                        before in ("-g", "--glob", "--iglob") or word.startswith(("--glob=", "--iglob="))
+                    )
+                    globbed = (
+                        [path.removeprefix("-g")] if globs and path.startswith("-g") else [path] if is_glob else []
+                    )
+                    # rg's glob reads a hidden file that a leading * matches, as in `-g'*.env.local'`
+                    globbed = [re.sub(r"^(\*\*/|[*?])+", "", project_path(g)) for g in globbed]
+                    found = [(project_path(raw), raw) for raw in (path, *tails)] + [(g, g) for g in globbed]
+                    for candidate, raw in found:
                         if any(re.search(rx, candidate) for rx in rules["secret_files"]) and not any(
                             re.search(rx, candidate) for rx in rules["secret_files_allow"]
                         ):
-                            return candidate
+                            return candidate, False
+                        # for reviewers and the verifier also as the machine resolves it, as /dev/stdin leads to /proc
+                        seen = (candidate, real_path(raw)) if readonly else (candidate,)
+                        if before not in FIND_PATTERNS and any(re.search(rx, c) for c in seen for rx in process):
+                            return candidate, True
             # also in code that a substitution runs, as `eval` in `<(...)` does (the seventh round)
             for code in (*inner_shell_code(head, body), *substitution_codes(head)):
-                if depth < 3 and (hit := secret_file(code, depth + 1)):
+                if depth < 3 and (hit := secret_file(code, depth + 1, readonly=readonly)):
                     return hit
             if runs_code(head, body, k > 0) and (hit := re.search(rules["secret_text"], text)):
-                return hit.group(0)
+                return hit.group(0), False
     return None
 
 
 def project_path(path: str) -> str:
-    """A path as the project's root sees it: without `./`, a leading `$PWD/`, `$(pwd)/` or the project's own folder,
-    and with `..` and doubled slashes worked out, as the sixth and seventh rounds found `-f"$PWD"/secrets/key` and
-    `docs/../secrets/key` named no file to the guard."""
-    path = re.sub(r"^(\$\{?(PWD|CLAUDE_PROJECT_DIR)\}?|\$\(pwd\)|~\+)/", "", path).strip("$")
-    path = path.removeprefix(f"{ROOT}/")
-    return os.path.normpath(path).removeprefix("./") if "/" in path else path
+    """A path as the project's root sees it: `$PWD`, `$(pwd)` and `~+` as the project's folder, a relative path
+    joined to it and worked out by `resolved`, then relative to the project where it lies in it. The sixth to eighth
+    rounds found `-f"$PWD"/secrets/key`, `docs/../secrets/key`, `//proc/self/environ`,
+    `../../../../../proc/self/environ` and `/dev/fd/../environ` naming no file to the guard."""
+    path = in_project(path)
+    if "/" not in path and path != "..":
+        return path
+    full = resolved(os.path.join(ROOT, path))
+    return os.path.relpath(full, ROOT) if full.startswith(f"{ROOT}/") else "." if full == str(ROOT) else full
+
+
+def in_project(path: str) -> str:
+    """A path with the project's folder for `$PWD`, `${PWD}`, `$CLAUDE_PROJECT_DIR`, `$(pwd)` or `~+` before a slash."""
+    return re.sub(r"^(\$\{?(PWD|CLAUDE_PROJECT_DIR)\}?|\$\(pwd\)|~\+)(?=/)", str(ROOT), path).strip("$")
+
+
+def resolved(path: str) -> str:
+    """An absolute path with its `.`, `..` and doubled slashes worked out part by part, as the kernel does, where
+    /dev/fd is a link to /proc/self/fd: a `..` after it leads to /proc/self, however the path gets there, as in
+    `/dev//fd/..` or `/dev/../dev/fd/..`, which normpath took for /dev (found while fixing the eighth round)."""
+    parts: list[str] = []
+    for part in path.split("/"):
+        if part == "..":
+            parts = parts[:-1]
+        elif part not in ("", "."):
+            parts = ["proc", "self", "fd"] if [*parts, part] == ["dev", "fd"] else [*parts, part]
+    return "/" + "/".join(parts)
+
+
+def real_path(path: str) -> str:
+    """A path as this machine resolves it, through every link, as /dev/stdin is /proc/self/fd/0; /proc where it
+    can't, so that a reviewer's path that can't be resolved is refused."""
+    try:
+        return os.path.realpath(os.path.join(ROOT, in_project(path)))
+    except (OSError, ValueError):
+        return "/proc"
+
+
+# Short options whose value is a search's text, not a file, for each program; git's depend on its subcommand
+SEARCH_OPTIONS = {"pytest": "k", "grep": "e", "egrep": "e", "fgrep": "e", "rg": "e", "ugrep": "e", "sed": "e"}
+GIT_SEARCH_OPTIONS = {"log": "SG", "diff": "SG", "show": "SG", "whatchanged": "SG", "rev-list": "SG", "grep": "e"}
+# find's options whose value is a pattern to match, not a path to read, as in `find / -not -path "/proc/*"`
+FIND_PATTERNS = frozenset(("-path", "-ipath", "-wholename", "-iwholename", "-name", "-iname", "-regex", "-iregex"))
+
+
+def search_letters(said: list[str]) -> list[str]:
+    """For each word, the short options that take a search's text in the programs before it, as `-S` in
+    `git log -Ssecrets` or `-k` in `uv run pytest -kmask_secrets`, which the sixth round found refused. In
+    `rg -Sf.env.local` or `file -k` they take none, so the `f` after them reads a file (the eighth round). Worked out
+    in one pass: looking back from each word took the timing test's longest command four times as long."""
+    count_from = [""] * (len(said) + 1)  # the letters that count from the word at each index on
+    for j, word in enumerate(said):
+        name = word.rsplit("/", 1)[-1]
+        count_from[j + 1] += SEARCH_OPTIONS.get(name, "")
+        if name == "git":
+            i = j + 1
+            while i < len(said) and said[i].startswith("-"):
+                i += 2 if said[i] in ("-C", "-c", "--git-dir", "--work-tree", "--namespace") else 1
+            if i < len(said):
+                count_from[i + 1] += GIT_SEARCH_OPTIONS.get(said[i], "")
+    letters, found = "", []
+    for k in range(len(said)):
+        letters = "".join(sorted(set(letters + count_from[k])))
+        found.append(letters)
+    return found
+
+
+def rg_reads_globs(said: list[str]) -> list[bool]:
+    """For each word, whether rg or ugrep runs before it, whose -g and --glob read the files a glob matches, a hidden
+    one too: `rg -g'*.env.local' KEY` reads .env.local (the seventh round), while bash's `*` leaves a dot file out."""
+    seen, found = False, []
+    for word in said:
+        found.append(seen)
+        seen = seen or word.rsplit("/", 1)[-1] in ("rg", "ugrep")
+    return found
 
 
 def inner_shell_code(head: str, body: str) -> list[str]:
@@ -204,10 +296,13 @@ def unreadable_heredoc(command: str, depth: int = 0) -> bool:
 
 def substitution_codes(text: str) -> list[str]:
     """The code of each substitution in the text (substitutions), where arithmetic, as in $((1 << x)), is no code, but
-    a $(...) in it is, as in $(( $(wc -l < f) + 1 ))."""
+    a $(...) in it is, as in $(( $(wc -l < f) + 1 )). Only `$((` can be arithmetic: backquotes and `<(...)` always
+    hold code, as `` echo `(($GIT commit); true)` `` does, which was taken for arithmetic (found after the eighth
+    round)."""
     codes: list[str] = []
-    for code in substitutions(text):
-        codes += substitution_codes(code) if arithmetic(code) else [code]
+    for start, end in substitution_spans(text):
+        code = text[start:end]
+        codes += substitution_codes(code) if text[start - 2 : start] == "$(" and arithmetic(code) else [code]
     return codes
 
 
@@ -273,8 +368,6 @@ LEADING_WORDS = frozenset(
         "eval",
     )
 )
-# A word that sets a variable, as `X=1` or `X+=1` does, also an array element's
-ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=")
 # A redirection with its target in one word, such as >/dev/null or 2>&1, and one whose target is the next word
 REDIRECT_WORD = re.compile(r"\d*(?:&>>|&>|>>|>\||>&|<>|>|<)\S+")
 BARE_REDIRECT = re.compile(r"\d*(?:&>>|&>|>>|>\||>&|<>|>|<)")
@@ -633,12 +726,14 @@ READERS = frozenset(
 )
 
 
-def hollow(text: str) -> str:
+def hollow(text: str, *, toplevel: bool = False) -> str:
     """The text with the code inside each substitution taken out, so `$(...)` stays as `$()`. protected_write judges
-    that code on its own, where a heredoc in it is data, as a commit message in `$(cat <<'EOF' ...)` is. The project's
-    folder, `$(git rev-parse --show-toplevel)`, stays, so git's `-C` can name it (the seventh round)."""
+    that code on its own, where a heredoc in it is data, as a commit message in `$(cat <<'EOF' ...)` is. With
+    `toplevel`, the project's folder, `$(git rev-parse --show-toplevel)`, stays, so git's `-C` can name it (the
+    seventh round); only git's calls are read from that text, as its words hid the program after an assignment from
+    it, as in `R=$(git rev-parse --show-toplevel) find -delete` (the eighth)."""
     for start, end in reversed(substitution_spans(text)):
-        if text[start - 2 : end + 1] != TOPLEVEL:
+        if not toplevel or text[start - 2 : end + 1] != TOPLEVEL:
             text = text[:start] + text[end:]
     return text
 
@@ -716,7 +811,7 @@ def protected_write(
                 paths = [".", *paths]  # find with no folder named starts in the current one
             if any(re.search(rx, seg) for rx in rules["write_commands"]) and (found := judged(paths, where)):
                 return found
-        for call in git_calls(outer):
+        for call in git_calls(hollow(head, toplevel=True)):
             if call.sub in GIT_WRITES_PATHS:
                 moved = chdir(where, call.chdir)
                 said = argv(call.args)
@@ -1047,11 +1142,27 @@ def writes_from_words(commands: list[list[str]]) -> str | None:
     return None
 
 
+# gh's short options that take a value, for each subcommand the verifier runs: in `gh run list`, -a is --all and -w
+# the workflow; in `gh run view`, -a is the attempt and -w the browser. Elsewhere none is known to: the strictest way
+GH_VALUES = {"list": "bceLqRstuw", "view": "ajqRt"}
+
+
 def gh_letters(args: list[str], arg: str) -> str:
-    """The letters of a group of gh's short options up to the first that takes a value, so the `t` of the branch in
-    `gh run list -btask/P0-13` is no template, which the seventh round found refused. In `gh run list`, -w is the
-    workflow, which takes one, and in `gh run view` the browser, which doesn't."""
-    return short_flags(arg, "abcejLqRstu" + ("" if "view" in args[:2] else "w"))
+    """gh's short options in a word, read from its start as gh reads them: each letter is an option until one takes
+    a value, which takes the rest of the word, `=` and all. So the `t` of the branch in `gh run list -btask/P0-13` is
+    no template (the seventh round), while `-q=env`, `-qenv.GH_TOKEN` and, in `gh run list`, `-aq env` are jq
+    filters, which the eighth round found let through."""
+    if not re.match(r"-[^-]", arg):
+        return ""
+    values = GH_VALUES.get(next((a for a in args[:2] if a in GH_VALUES), ""), "")
+    letters = ""
+    for c in arg[1:]:
+        if not c.isalnum():
+            break
+        letters += c
+        if c in values:
+            break
+    return letters
 
 
 def writing_option(name: str, args: list[str], arg: str) -> str | None:
@@ -1128,6 +1239,10 @@ def pytest_problem(args: list[str]) -> str | None:
     for arg in args:
         if arg.startswith("@"):
             return f"`{arg}`, which reads more options from a file"
+        if "$" in arg:
+            # pytest expands a variable in --rootdir and prints it, so `'--rootdir=$GH_TOKEN'` printed the token (the
+            # eighth round); the plain form lets `$` through only in quotes, where the shell leaves it to pytest
+            return f"`{arg}`, whose `$` pytest can expand and print"
     for k, arg in enumerate(args):
         plugin = args[k + 1] if arg == "-p" and k + 1 < len(args) else arg[2:] if arg.startswith("-p") else None
         if plugin is not None and not plugin.strip().removeprefix("=").startswith("no:"):
@@ -1170,14 +1285,25 @@ def check(event: dict[str, Any]) -> tuple[str, str] | None:
     command = join_continuations(raw)
     agent = event.get("agent_type") or ""
     rules = policy()["bash"]
-    if path := secret_file(command):
+    readonly = agent in policy()["agents"]["readonly"]
+    if found := secret_file(command, readonly=readonly):
+        path, process = found
+        if process and readonly:
+            return "deny", (
+                f"{agent} reads nothing under /proc or /dev/fd, which hold each process's environment, and `{path}` "
+                "leads there. Read the project's files with Read, Grep or Glob."
+            )
+        if process:
+            return "deny", (
+                f"`{path}` is a process's own file under /proc, where its environment is, and no command may read "
+                "it. The rest of /proc, such as /proc/cpuinfo, can be read."
+            )
         return "deny", (
             f"`{path}` holds credentials, and no command may read it. If the task needs a value from "
             "it, ask the person; for the variable names, read .env.example."
         )
     if unreadable_heredoc(command):
         return "deny", UNCLOSED_HEREDOC
-    readonly = agent in policy()["agents"]["readonly"]
     if readonly:
         if not plain(raw):
             return "deny", PLAIN_ONLY.format(agent=agent)
@@ -1192,6 +1318,11 @@ def check(event: dict[str, Any]) -> tuple[str, str] | None:
         ):
             return "deny", RECIPE_ALONE
         for said in commands:
+            if "" in said:
+                return "deny", (
+                    f"{agent} only reads and runs its checks, and `{shlex.join(said)[:80]}` holds an empty word, "
+                    "which bash passes on as a word of its own, so the program gets more than its list names."
+                )
             if not on_the_list(said, allowed) or re.search(rules["readonly_forbid"], raw):
                 return "deny", (
                     f"{agent} only reads and runs its checks; `{' '.join(said)[:80]}` is not on its list "

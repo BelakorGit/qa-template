@@ -6,7 +6,7 @@ import sys
 from pathlib import Path
 
 import pytest
-from conftest import Repo, decision, git
+from conftest import Repo, decision, git, reason
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]))
 
@@ -262,6 +262,31 @@ from _lib import split_shell, substitutions
         "diff <(true; eval 'cat .env.local') x",
         "git -C $(git rev-parse --show-toplevel) checkout -- docs",
         "cd pkg && git -C $(git rev-parse --show-toplevel) checkout -- docs",
+        # The eighth round: a file after options that take no value in that program (46); a process's environment
+        # spelled otherwise, the whole of /proc and a glob of its processes (51); an assignment from the project's
+        # folder before the program (59); `$PWD` with a doubled slash, `~+` and $CLAUDE_PROJECT_DIR; rg's --glob
+        "file -kf.env.local",
+        "rg -Sf.env.local x",
+        "grep -Gf.env.local x README.md",
+        "git grep -Gf.env.local x",
+        "cat //proc/self/environ",
+        "cat ../../../../../../../../proc/self/environ",
+        "cat /dev/fd/../environ",
+        "grep -rs TOKEN /proc",
+        "grep -r TOKEN /proc/*",
+        "cat /proc/$$/environ",
+        "R=$(git rev-parse --show-toplevel) find -delete",
+        'cat "$PWD"//secrets/key',
+        "cat ~+/secrets/key",
+        'cat "$CLAUDE_PROJECT_DIR"/secrets/key',
+        "rg --glob '*.env.local' KEY",
+        # /dev/fd is a link to /proc/self/fd, so a `..` after it leads to /proc/self however the path gets there
+        "cat /dev//fd/../environ",
+        "cat /dev/./fd/../environ",
+        "cat //dev/fd/../environ",
+        "cat /dev/../dev/fd/../environ",
+        # and a glob on secrets before a slash, which reads the folder's files
+        "cat secrets*/key",
     ],
 )
 def test_refused(repo: Repo, command: str) -> None:
@@ -366,8 +391,8 @@ def test_allowed(repo: Repo, command: str) -> None:
     assert decision(repo.bash(command)) is None, command
 
 
-# Everyday commands that the sixth round of the phase 0 gate found refused as hiding a program (37, 38) or naming a
-# credential file (39), and commands like them that hold the word commit, where a hidden program is looked for
+# Everyday commands that the sixth to eighth rounds of the phase 0 gate found refused as hiding a program (37, 38, 48)
+# or naming a credential file (39, 57, 58), and commands like them that hold the word commit
 EVERYDAY = [
     'dir=$(dirname "$f"); echo "$dir"',
     'x=$(cat $f); echo "$x"',
@@ -403,6 +428,27 @@ EVERYDAY = [
     "[[ $x =~ ^(commit|push)$ ]] && echo y",
     "grep -rn secret packages",
     "cat /proc/cpuinfo",
+    # The eighth round: a variable that is an argument, not the program (48); searches and globs that name no
+    # credential file (57); /proc outside a process's files, and find's pattern (58); the project's folder set
+    # before a program (59)
+    'echo "$x" commit',
+    'uv run pytest "$f" -k commit',
+    'git log "$base"..HEAD --grep commit',
+    'grep -n "$pattern" commit',
+    'for x in "$a" commit push; do echo "$x"; done',
+    "awk '{print $1}' commit",
+    "rg 'secrets?' packages",
+    "grep -rn 'secret*' packages",
+    "find . -name '*.env'",
+    "grep -rn --exclude='*.env' KEY packages",
+    "git ls-files '*.env.example'",
+    "rg -g'*.env.example' KEY",
+    "cat /proc/sys/fs/inotify/max_user_watches",
+    "cat /proc/net/tcp",
+    'find / -name x.py -not -path "/proc/*"',
+    "R=$(git rev-parse --show-toplevel) grep -rn install docs/",
+    "grep -rn 'secrets: ' docs",
+    "git -C packages log -Ssecrets",
 ]
 
 
@@ -570,6 +616,28 @@ def test_everyday_commands_are_allowed(repo: Repo, command: str) -> None:
         ("verifier", "gh run list -btask/P0-13", True),
         ("verifier", "gh run list -wtest.yml", True),
         ("verifier", "gh run list -wtest", True),
+        # The eighth round: gh's options read as gh reads them, a value joined or after `=` (54); pytest's variables
+        # (55); nothing under /proc or /dev/fd for reviewers and the verifier (51); a file after `-k` in `file` (46);
+        # and the empty word named in the refusal
+        ("verifier", "gh run view 123 --json jobs -q=env", False),
+        ("verifier", "gh run view 123 --json status -qenv.GH_TOKEN", False),
+        ("verifier", "gh run list -t'{{.}}'", False),
+        ("verifier", "gh run view 123 -w=true", False),
+        ("verifier", "gh run list -aqenv", False),
+        ("verifier", "gh run list -aq env", False),
+        ("verifier", "gh run view 123 -aq", True),
+        ("code-reviewer", "uv run pytest --collect-only '--rootdir=$GH_TOKEN'", False),
+        ("code-reviewer", "cat //proc/self/environ", False),
+        ("code-reviewer", "cat /proc/net/tcp", False),
+        ("verifier", "cat /proc/cpuinfo", False),
+        ("verifier", "cat /dev/fd/0", False),
+        ("code-reviewer", "grep -rs TOKEN /proc", False),
+        ("code-reviewer", "file -kf.env.local", False),
+        ("code-reviewer", "git grep -n -e 'foo$' -e commit", True),
+        # and for them a path that the machine resolves into /proc or /dev/fd, however it gets there
+        ("code-reviewer", "cat /dev//fd/../environ", False),
+        ("verifier", "cat /dev/stdin", False),
+        ("code-reviewer", "grep -rn x docs 2>/dev/null", True),
     ],
 )
 def test_read_only_agents(repo: Repo, agent: str, command: str, allowed: bool) -> None:
@@ -692,3 +760,33 @@ def test_a_substitution_stays_whole_in_the_command_around_it(command: str, heads
     """The second round of the phase 0 gate: split_shell cut `$(cd docs; rm -rf blueprint)` at its `;`, so the
     guard never saw the rm run in docs/."""
     assert [head for head, _body, _sep in split_shell(command)[0]] == heads
+
+
+def test_an_empty_word_is_named_in_the_refusal(repo: Repo) -> None:
+    """The eighth round of the phase 0 gate: a reviewer's `grep -n "" file` was refused as not on the list."""
+    out = repo.bash("grep -n '' README.md", agent="code-reviewer")
+    assert decision(out) == "deny"
+    assert "holds an empty word" in reason(out), reason(out)
+
+
+def test_a_reviewers_path_through_a_link_into_proc_is_refused(repo: Repo) -> None:
+    """Found while fixing the eighth round of the phase 0 gate: the path is checked as the machine resolves it too, so
+    a `..` after a link in the project that leads to /proc/self/fd reaches /proc/self."""
+    (repo.root / "fds").symlink_to("/dev/fd")
+    assert decision(repo.bash("cat fds/../environ", agent="code-reviewer")) == "deny"
+    assert decision(repo.bash("cat README.md", agent="code-reviewer")) is None
+
+
+@pytest.mark.parametrize(
+    ("command", "agent", "why"),
+    [
+        # a path into /proc is refused as what it is, not as a file of credentials
+        ("cat /proc/self/environ", "", "a process's own file under /proc"),
+        ("cat /proc/net/tcp", "verifier", "reads nothing under /proc or /dev/fd"),
+        ("cat .env.local", "verifier", "holds credentials"),
+    ],
+)
+def test_a_refused_path_is_named_for_what_it_is(repo: Repo, command: str, agent: str, why: str) -> None:
+    out = repo.bash(command, agent=agent)
+    assert decision(out) == "deny"
+    assert why in reason(out), reason(out)

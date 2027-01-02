@@ -679,6 +679,13 @@ def shell_words(text: str) -> list[Word]:  # noqa: PLR0912, PLR0915
             found.append(Word(fd + op, op=True, line=line, glued=glued))
             gap = False
             i += len(op)
+        elif text.startswith("${", i):
+            # read whole, as bash does: the space of `${GIT:-env git}` is no word break (the eighth round)
+            start()
+            close = _param_end(text, i)
+            buf.append(text[i:close])
+            line += text.count("\\\n", i, close)
+            i = close
         elif c in "()`" or text.startswith("$(", i):
             end()
             op = "$(" if c == "$" else c
@@ -922,19 +929,90 @@ def _git_options(found: list[Word], i: int) -> tuple[int, list[str], list[str]]:
     return i, configs, chdir
 
 
+# A word that sets a variable, as `X=1` or `X+=1` does, also an array element's
+ASSIGNMENT = re.compile(r"[A-Za-z_][A-Za-z0-9_]*(\[[^]]*\])?\+?=")
+# The shell's own words after which a command's program stands, as `then` in `then $GIT commit`; a wrapper such as
+# env or timeout is a program of its own, whose program is a minor (ADR 0028)
+PROGRAM_PREFIXES = frozenset(("!", "{", "if", "then", "else", "elif", "while", "until", "do", "time", "nohup"))
+# git's own options that take no value; GIT_OPTIONS_WITH_VALUE take one
+GIT_FLAGS = frozenset(
+    "-p --paginate -P --no-pager --bare --no-replace-objects --literal-pathspecs --glob-pathspecs "  # noqa: SIM905
+    "--noglob-pathspecs --icase-pathspecs --no-optional-locks --no-advice --no-lazy-fetch".split()
+)
+
+
+def unread(word: Word) -> bool:
+    """Whether the guard can't read a word: a variable, or a `$(...)` or backquotes that start one."""
+    return word.text in ("$(", "`") if word.op else re.search(r"[$`]", word.text) is not None
+
+
+def _parens_at(found: list[Word], i: int) -> bool:
+    """Whether a function's `()` stands at found[i]."""
+    pair = found[i : i + 2]
+    return [w.text for w in pair] == ["(", ")"] and all(w.op for w in pair)
+
+
+def program_at(found: list[Word], i: int = 0) -> int:
+    """Where the program of the command that starts at found[i] stands: after assignments, redirections, `(`, the
+    shell's own words such as `then` or `time` and time's options, a function's `name()` and a case pattern, as in
+    `x) $GIT commit`. The eighth round found the rule on hidden commits judging any word, an argument too."""
+    while i < len(found):
+        word, nxt = found[i], found[i + 1 : i + 3]
+        if word.op and word.text == "(":
+            i += 1
+        elif word.op and word.text not in (")", "$(", "`"):
+            i = _word_end(found, i + 1) if i + 1 < len(found) else i + 1  # a redirection and its target
+        elif word.op:
+            return i
+        elif word.text in PROGRAM_PREFIXES:
+            i += 1
+            while word.text == "time" and i < len(found) and found[i].text.startswith("-") and not found[i].op:
+                i += 1
+        elif ASSIGNMENT.match(word.text):
+            i = _word_end(found, i)
+        elif word.text == "function":
+            i += 4 if _parens_at(found, i + 2) else 2  # the keyword, the function's name and its `()` if written
+        elif _parens_at(found, i + 1):
+            i += 3  # a function's `name()`, whose body follows
+        elif nxt[:1] and nxt[0].op and nxt[0].text == ")" and not unread(word):
+            i += 2  # a case pattern, as `x)` on a line of its own
+        elif word.text == "case":
+            close = next((j for j in range(i + 1, len(found)) if found[j].op and found[j].text == ")"), len(found))
+            i = close + 1
+        else:
+            return i
+    return i
+
+
 def hidden_git_commit(text: str) -> bool:
-    """Whether a word the guard can't read, a variable, `$(...)` or backquotes, stands where git's name does before
-    the word commit, with only git's own options between, as in `$GIT commit`, `${GIT:-git} -C x commit` or
-    `git $opts commit`. A commit hidden any other way, as through an alias, a function, xargs or a subcommand in a
-    variable, is a minor (ADR 0028): no reading of free shell finds them all, and CI and the person's merge see what
-    such a commit holds."""
+    """Whether a word the guard can't read, a variable, `$(...)` or backquotes, stands as the program of a command,
+    or among git's own options after `git`, before the word commit, with only git's own options between, as in
+    `$GIT commit`, `${GIT:-env git} -C x commit` or `git $opts commit`. A commit hidden any other way, as through a
+    wrapper such as env, an alias, xargs or a subcommand in a variable, is a minor (ADR 0028): no reading of free
+    shell finds them all, and CI and the person's merge see what such a commit holds."""
     found = shell_words(text)
-    for k, word in enumerate(found):
-        if (word.op and word.text in ("$(", "`")) or (not word.op and re.search(r"[$`]", word.text)):
-            i = _git_options(found, _word_end(found, k))[0]
-            if i < len(found) and not found[i].op and found[i].text == "commit":
-                return True
-    return False
+    p = program_at(found)
+    if p >= len(found):
+        return False
+    hidden = unread(found[p])
+    if not hidden and (found[p].op or (found[p].text != "git" and not found[p].text.endswith("/git"))):
+        return False
+    i = _word_end(found, p)
+    while i < len(found):
+        word = found[i]
+        if word.op and word.text not in ("(", ")", "$(", "`") and i + 1 < len(found):
+            i = _word_end(found, i + 1)  # a redirection and its target
+        elif unread(word):
+            hidden, i = True, _word_end(found, i)  # `git $opts commit`
+        elif word.op:
+            break
+        elif word.text in GIT_FLAGS or ("=" in word.text and word.text.partition("=")[0] in GIT_OPTIONS_WITH_VALUE):
+            i = _word_end(found, i)
+        elif word.text in GIT_OPTIONS_WITH_VALUE and i + 1 < len(found):
+            i = _word_end(found, i + 1)  # its value, which may hold a variable: `git -C "$d" commit` is no plain one
+        else:
+            break
+    return hidden and i < len(found) and not found[i].op and found[i].text == "commit"
 
 
 def git_calls(text: str) -> list[GitCall]:
@@ -942,16 +1020,20 @@ def git_calls(text: str) -> list[GitCall]:
     or after git's own options. An alias is resolved, so `git ci` is a commit when `ci` stands for commit."""
     found = shell_words(text)
     calls: list[GitCall] = []
-    first = _word_end(found, 0) if found else 0
-    if first and not found[first - 1].op and re.search(r"(^|/)git-commit$", found[first - 1].text):
-        # git's own program for a commit, by its path, as in `$(git --exec-path)/git-commit` (the seventh round)
+    p = program_at(found)
+    first = _word_end(found, p) if p < len(found) else p
+    if first > p and not found[first - 1].op and re.search(r"(^|/)git-commit$", found[first - 1].text):
+        # git's own program for a commit, by its path, as in `$(git --exec-path)/git-commit` (the seventh round), also
+        # after an assignment or `then` (the eighth)
         calls.append(GitCall("commit", found[first:], plain=False))
     for k, word in enumerate(found):
         if word.op or (word.text != "git" and not word.text.endswith("/git")):
             continue
         i, configs, chdir = _git_options(found, k + 1)
-        if i >= len(found) or found[i].op:
-            continue  # no subcommand, or one from a substitution, which the guard can't read (a minor, ADR 0028)
+        if i >= len(found) or (found[i].op and found[i].text not in ("$(", "`")):
+            continue
+        # a subcommand from a substitution is `$(` or the backquote, which the guard can't read (a minor, ADR 0028),
+        # kept so its -c is judged, as the eighth round found `git -c hook....enabled=false $(echo merge)` passed;
         # with a substitution glued on, as in `git push$(x)`, the subcommand is read as written
         sub, args = found[i].text, found[_word_end(found, i) :]
         alias = None if sub in GIT_BUILTINS else git_alias(sub, configs)

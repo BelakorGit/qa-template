@@ -58,6 +58,9 @@ from _lib import (
     weakened,
 )
 
+# The characters git takes for blanks when it reads a message
+GIT_BLANKS = " \t\r\n"
+
 
 def parse_commit(segment: str) -> tuple[str | None, bool, list[str]]:
     """Read one `git commit ...` command: (message, stages tracked changes, problems).
@@ -119,11 +122,12 @@ def gate(
 ) -> list[str]:
     rules = policy()
     problems = list(problems)
-    # git's subject is the first paragraph, its lines joined by a space: it ends at a blank line, where a line of
-    # blanks, a carriage return too, counts as one, and not at a vertical tab or U+2028 (the sixth and seventh rounds).
-    # It has to be one line, as the first line is the subject to GitHub and to `git log --oneline` alike.
-    lines = (message or "").strip().split("\n")
-    paragraph = [line.rstrip() for line in itertools.takewhile(str.strip, lines)]
+    # git's subject is the first paragraph, its lines joined by a space: it ends at a blank line, a line of git's
+    # blanks, which are space, tab, carriage return and newline only, so a no-break space, vertical tab, form feed or
+    # U+2028 is text to it (the sixth to eighth rounds). It has to be one line, as the first line is the subject to
+    # GitHub and to `git log --oneline` alike.
+    lines = (message or "").strip(GIT_BLANKS).split("\n")
+    paragraph = [line.rstrip(GIT_BLANKS) for line in itertools.takewhile(lambda line: line.strip(GIT_BLANKS), lines)]
     first = " ".join(paragraph)
     match = re.match(rules["commit"]["message"], first) if len(paragraph) == 1 else None
     if not match:
