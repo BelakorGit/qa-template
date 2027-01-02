@@ -69,7 +69,6 @@ READER_COMMANDS = [
     "echo a=b c:d e,f @g %h ^i +j",
     "git diff HEAD 2>&1 | tail -3; git status",
     "ls -la || echo none",
-    "cd pkg && ls",
     "uv run pytest --collect-only -q tests/test_calc.py::test_add",
     "sort -t: -k2,2 pkg/calc.py",
     'ls "a b" pkg',
@@ -96,6 +95,7 @@ def test_a_reviewers_command_gives_each_program_the_words_the_guard_judged(
         ("'git log' -n 1", set()),  # a program called `git log`, which there isn't
         ("git 'log -n' 1", {("git", "log -n", "1")}),  # a git subcommand called `log -n`
         ("find pkg -name x -rm", {("find", "pkg", "-name", "x", "-rm")}),  # not listed since the fifth round (7a)
+        ("cd pkg && ls", {("cd", "pkg"), ("ls",)}),  # not listed since the seventh round (47)
     ],
 )
 def test_a_command_that_runs_no_listed_program_is_refused(
@@ -114,7 +114,7 @@ COMMITS = [
     f'git commit -m "{SUBJECT}" -m "it\'s \\"quoted\\", \\$5 and a \\\\"',
     f"git commit -m '{SUBJECT}' \\\n  -m 'body'",
     f'git commit -m "$(cat <<\'EOF\'\n{SUBJECT}\n\nround #3: "a && b", 1) `just check`, $HOME and a \\\nEOF\n)"',
-    f"git commit -m \"$(cat <<'EOF'\n{SUBJECT}\nEOFs, `cat <<EOF` and EOF-like lines\nEOF\n)\" -m 'second'",
+    f"git commit -m \"$(cat <<'EOF'\n{SUBJECT}\n\nEOFs, `cat <<EOF` and EOF-like lines\nEOF\n)\" -m 'second'",
     f"git commit --trailer -a -m '{SUBJECT}'",
     f"git commit -m '{SUBJECT}' 2>&1",
     f"git commit -m '{SUBJECT}' > /dev/null",
@@ -154,6 +154,25 @@ def test_a_commit_that_gives_git_another_option_is_refused(ready: Repo, tmp_path
     if "EOF)" in command and not any("-n" in words for words in got):
         pytest.skip("this bash doesn't end a heredoc at `EOF)`")
     assert any({"-n", "--no-verify"} & set(words) for words in got), got
+    assert decision(ready.bash(command)) == "deny"
+    assert decision(ready.gate(command)) == "deny"
+
+
+@pytest.mark.parametrize(
+    ("command", "bash_gives"),
+    [
+        # The seventh round of the phase 0 gate (53): bash turns a `~` after `=` or `:` in a word into the home
+        # folder's path, so git gets other words than the hooks read, with no line continuation to refuse first
+        (f"git commit -m '{SUBJECT}' -m x=~", "x={home}"),
+        (f"git commit -m '{SUBJECT}' --trailer x=a:~", "x=a:{home}"),
+    ],
+)
+def test_a_tilde_that_bash_turns_into_a_folder_is_refused(
+    ready: Repo, tmp_path: Path, command: str, bash_gives: str
+) -> None:
+    (got,) = bash_words(tmp_path, command, ("git",))
+    assert bash_gives.format(home=tmp_path) in got, got
+    assert commit_form(command) is None
     assert decision(ready.bash(command)) == "deny"
     assert decision(ready.gate(command)) == "deny"
 

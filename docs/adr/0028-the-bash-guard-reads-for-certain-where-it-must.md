@@ -33,26 +33,28 @@ that without asking, unless `sandbox.allowUnsandboxedCommands` is false. pyproje
   one to `/dev/null`, no unquoted `*`, `?` or `[`, and no `~` where the shell would put in a home folder. The words
   the guard judges are then the words each program gets: it compares the program's name and git's subcommand with its
   list as whole words, so neither an assignment such as `ls=1 rm` nor `git diff'tool'` matches, and its checks of
-  options that write or run a program (`sort -o`, `git diff --output`, pytest's `--junitxml`, `@file` or `-p`, `gh run
-  view --web`) see what runs, and those that print the environment (gh's `--jq` and `--template`). An empty word, such
-  as `''`, is refused, as bash passes it on and no entry on the list names it. `find` isn't on the list: in Claude
-  Code's shell it can be bfs, whose `-rm` deletes, and Glob finds files. Anything else is refused with one message.
+  options that write or run a program (`sort -o`, `git diff --output`, pytest's `--junitxml`, `@file` or `-p`,
+  `gh run view --web`) see what runs, and those that print the environment (gh's `--jq` and `--template`). An empty
+  word anywhere in the command, such as `''`, is refused, as bash passes it on and no entry on the list names it.
+  `find` isn't on the list: in Claude Code's shell it can be bfs, whose `-rm` deletes, and Glob finds files. Nor is
+  `cd`: after one, `python3 .claude/hooks/checks.py` runs another file of that name, and git reads another
+  repository's config, which can name a program. Anything else is refused with one message.
 - **`git commit`** has one form: `git commit` and a space at the very start of the command, then only the options a
   commit needs, spelled out: `-m`/`--message`, `-a`/`--all`, `-s`/`--signoff`, `-q`/`--quiet`, `--author` and
   `--trailer`, alone or as a group such as `-am`. Each message is in single quotes, in double quotes with no unescaped
   `$` or backquote, or written as `"$(cat <<'EOF' ... EOF)"`, whose heredoc is read line by line as bash reads it;
   there is no `~` that bash would turn into a folder, and nothing else in the command. Both hooks read the command as
-  written with the same two functions, `commit_form` and `read_commit` in `_lib.py`. A program or git's subcommand
-  given by a variable, `$(...)`, backquotes, `"$@"`, xargs or an alias is refused, so no commit runs past the gate's
-  hook, which sees only `git commit` as written. Such a program is looked for only in a command that holds the word
-  commit, as every commit the gate must see does: wherever a program can stand (also after `time -p`, a redirection,
-  a function's `name()` and a case pattern), as the program that a wrapper such as env or timeout, or xargs, runs, and
-  as git's subcommand after git's options, whose values may hold a substitution, as `git -C $(...) commit` does. The
-  person chose that scope on 2027-01-01, after the sixth round found everyday commands refused when it was looked for
-  everywhere. A line continuation inside a word of the commit, or right after a redirection's target, is refused, as
-  the person chose then too, and the command loses only the blanks bash skips, spaces, tabs and newlines, at its ends.
-  A test runs the commit forms and the reviewers' commands through bash and compares the words each program gets, and
-  runs each commit form through both hooks.
+  written with the same two functions, `commit_form` and `read_commit` in `_lib.py`. The gate's hook sees only
+  `git commit` as written, so a word the guard can't read, a variable, `$(...)` or backquotes, where git's name stands
+  before the word commit, with only git's own options between, is refused, as in `$GIT commit` or `git $opts commit`,
+  and so is `git-commit` run by its path. A commit hidden any other way, as through a subcommand in a variable
+  (`c=commit; git $c`), xargs, an alias or `git "$@"` in a function, is a minor, also where an earlier kit refused it:
+  the person chose on 2027-01-02 that the main session doesn't have to stop every hidden commit, after the seventh
+  round found, for the fourth time, that closing some forms left or opened others. CI and the person's merge see what
+  such a commit holds. A line continuation inside a word of the commit, or right after a redirection's target, is
+  refused, as the person chose then too, and the command loses only the blanks bash skips, spaces, tabs and newlines,
+  at its ends. A test runs the commit forms and the reviewers' commands through bash and compares the words each
+  program gets, and runs each commit form through both hooks.
 - **Everywhere else** the guard catches mistakes in the commands it can read. It follows a `cd`, the variables the
   command sets, braces and substitutions where it can, and refuses a write it can't place. It takes `#` for a comment
   where a word starts: at the start, after a blank, or after `;`, `&`, `|` or `(`. Bash differs inside `[[ ... ]]`,
@@ -61,44 +63,53 @@ that without asking, unless `sandbox.allowUnsandboxedCommands` is false. pyproje
   of an unquoted one joined where they end in a backslash, and the `$(...)` and backquotes in its text run as
   commands. It refuses a heredoc it can't read that way: one that never closes, one with another delimiter, such as
   `\EOF`, and one inside `$(...)`, `<(...)` or `>(...)` with a line that starts with its delimiter and holds a `)`,
-  such as `EOF)`, where bash 5.2 ends it too. It refuses a command that names a `.env` file or `secrets/`, also inside
-  a short option, as in `grep -f.env.local`. It doesn't promise to catch a command written to get past it, nor one
-  that syntax it misreads hides. The boundary is the sandbox, with the guardrail files that exist, the root's
-  pyproject.toml and each core package's (`packages/*`) in `denyWrite`, the deny rules on `.env`, `.env.*` and
-  `secrets/` for reads, which the sandbox applies to every command, and `allowUnsandboxedCommands` false; the ruleset
-  on main, which refuses force pushes and deletions and wants a pull request with code-owner review and the
-  `builder-kit` check; CI, the gate of record; and the person who merges.
+  such as `EOF)`, where bash 5.2 ends it too. It refuses a command that names a `.env` file, `secrets/` or a process's
+  files under `/proc`, such as `/proc/self/environ`: also as the value after a run of short options, as in
+  `grep -i3f.env.local`, but not as a search's text (`-S`, `-G`, `-k`, `-e`, or a `-g` that starts with `!`); in a
+  glob such as `*.env.local`; and after `$PWD/`, `$(pwd)/` or a `..`. It reads a redirection between git and its
+  subcommand, as in `git 2>/dev/null commit`, and takes `git -C $(git rev-parse --show-toplevel)` from the project's
+  folder for that folder. It doesn't promise to catch a command written to get past it, nor one that syntax it
+  misreads hides. The boundary is the sandbox, with the guardrail files that exist, the root's pyproject.toml and each
+  core package's (`packages/*`) in `denyWrite`, the deny rules on `.env`, `.env.*` and `secrets/` at the project's
+  root for reads, which the sandbox applies to every command, and `allowUnsandboxedCommands` false; the ruleset on
+  main, which refuses force pushes and deletions and wants a pull request with code-owner review and the `builder-kit`
+  check; CI, the gate of record; and the person who merges.
 - **`uv add` and `uv remove`** write pyproject.toml, so the guard refuses them and the person runs them in a normal
   terminal.
 
 ## Consequences
 - Easier: a reviewer's command is plain or refused, with one message that says what to do. The commit form is the one
   Claude Code already writes. A review can judge the guard against a promise it can keep.
-- Harder: reviewers can't use `$(...)`, variables, braces, comments, patterns or `find`; they read files with Read and
-  search with Grep or Glob. A commit takes only the options it lists, and a message with `$` or backquotes goes in
-  single quotes or a heredoc. A program runs by its name, not through a variable. Dependencies change only by a
-  person's hand. No command leaves the sandbox: one that needs another folder or host fails until a person allows it
-  in the settings. A new core package's pyproject.toml joins `denyWrite` in the same change. A plugin's stays out, so
-  deleting a plugin's folder still needs no other edit (§6); for it the guard and the edit guard remain.
+- Harder: reviewers can't use `$(...)`, variables, braces, comments, patterns, `find` or `cd`; they read files with
+  Read and search with Grep or Glob. A commit takes only the options it lists, and a message with `$` or backquotes
+  goes in single quotes or a heredoc. git runs by its name where it commits, not through a variable. Dependencies
+  change only by a person's hand. No command leaves the sandbox: one that needs another folder or host fails until a
+  person allows it in the settings. A new core package's pyproject.toml joins `denyWrite` in the same change. A
+  plugin's stays out, so deleting a plugin's folder still needs no other edit (§6); for it the guard and the edit
+  guard remain.
 - Not covered: the sandbox isn't a security boundary. A command can still plant a script that runs outside it later,
   for example in `.venv/bin`, which the hooks and the person run, or a script the agent writes and then runs, whose
   `git commit` the gate's hook doesn't see. Aliases and functions from the person's own shell setup, which Claude
-  Code's shell loads, are out of the guard's sight too. What stops an agent set on cheating is CI and the person's
-  review of each pull request. A command that doesn't name a secret file, as `rg -uuu` or `grep -r` don't, still
-  can't read one: the sandbox hides `.env`, the `.env.*` files and `secrets/` from it through the `Read` deny rules,
-  which reach sandboxed commands; in the sixth round, `rg -uuu` listed neither a `.env.probe` nor a
+  Code's shell loads, are out of the guard's sight too, and so are a commit, a force push or a hard reset run through
+  a variable in other ways than the one refused, such as `$GIT push --force`; the ruleset on main refuses force pushes
+  there. What stops an agent set on cheating is CI and the person's review of each pull request. A command that
+  doesn't name a secret file, as `rg -uuu` or `grep -r` don't, still can't read one: the sandbox hides `.env`, the
+  `.env.*` files and `secrets/` at the project's root from it through the `Read` deny rules, which reach sandboxed
+  commands and name no other folder; in the sixth round, `rg -uuu` listed neither a `.env.probe` nor a
   `secrets/probe.txt` (this record said before that `.env.*` files stayed readable). In the devcontainer the sandbox
   doesn't start, as the image installs no bubblewrap, so commands there run unsandboxed; `sandbox.failIfUnavailable`
   would stop Claude Code from starting there, so it stays off until the image can run the sandbox.
 - How a finding is rated. In the two forms read for certain, a reviewer's plain command and `git commit`, any command
   whose words bash reads otherwise than the guard, or that the list lets do more than it says, is a blocker. In the
-  main session, a command that gets past the guard because it misreads shell syntax, such as a `#` in `[[ $x =~
-  (#[0-9]+) ]]`, `$'can\'t #12'` or a `$(...)` before `--hard` in `git reset`, is a minor note, whether or not another
-  layer stops it. The person accepted that on 2027-01-01, after five rounds in which each scanner fix let something
-  else through: such a command could reset or clean uncommitted work or remove untracked files (a `.env.*` file, named
-  then too, the sandbox hides, as the sixth round found). A regression is still a blocker or major: a command that the
-  kit before the change refused and the new kit lets through, or an ordinary command that the kit before let through
-  and the new kit refuses. It is fixed in the round that finds it.
+  main session, a command that gets past the guard because it misreads shell syntax, such as a `#` in
+  `[[ $x =~ (#[0-9]+) ]]`, `$'can\'t #12'` or a `$(...)` before `--hard` in `git reset`, is a minor note, whether or
+  not another layer stops it. The person accepted that on 2027-01-01, after five rounds in which each scanner fix let
+  something else through: such a command could reset or clean uncommitted work or remove untracked files (a `.env.*`
+  file, named then too, the sandbox hides, as the sixth round found). A regression is still a blocker or major: a
+  command that the kit before the change refused and the new kit lets through, or an ordinary command that the kit
+  before let through and the new kit refuses. It is fixed in the round that finds it. A commit hidden from the guard
+  in the main session, one whose program or subcommand it can't read, is a minor, a regression too, as the person
+  chose on 2027-01-02, unless it is the form refused above.
 
 ## Blueprint change
 §23, the hooks table, the row for `PreToolUse` (Bash). Replace its "What it does":
@@ -116,11 +127,11 @@ with:
 > guardrail or task files or a folder that holds them, including through code run by python, a shell or another
 > interpreter, and no `git apply` or `patch`. It follows a `cd`, the command's own variables, braces and
 > substitutions, and refuses a write it can't place and a heredoc it can't read as bash does: one that never closes,
-> one with a delimiter other than a plain name, and one with a line such as `EOF)` inside `$(...)`. Reviewers and the
-> verifier get only commands it reads for certain, and `git commit` runs only in the one form both hooks read the same
-> way, with the options it lists, no line continuation inside a word and, in a command that holds the word commit, no
-> program given by a variable (ADR 0028). Elsewhere it catches mistakes, not evasion: the sandbox, the ruleset on
-> main, CI and the person's merge are the boundary
+> one with a delimiter other than a plain name, and one with a line such as `EOF)` inside `$(...)`, `<(...)` or
+> `>(...)`. Reviewers and the verifier get only commands it reads for certain, and `git commit` runs only in the one
+> form both hooks read the same way, with the options it lists, no line continuation inside a word and no variable or
+> substitution where git's name stands before `commit` (ADR 0028). Elsewhere it catches mistakes, not evasion: the
+> sandbox, the ruleset on main, CI and the person's merge are the boundary
 
 §23, "Tool limits are enforced, not requested": after "gives reviewers read-only commands only", add ", in a plain
 form it reads for certain (ADR 0028)".
@@ -170,3 +181,12 @@ redirection, `time -p`, a case pattern, xargs with git's path or an alias for gi
 inside a commit's word changed what git got, and that the sandbox hides `.env.*` files too, which this record had
 denied. The person chose to look for a hidden program only in a command that holds the word commit, and to refuse a
 line continuation inside a commit's word or after a redirection's target.
+
+Amended a fourth time on 2027-01-02, after the seventh round found commits still hidden from the guard through a
+second wrapper, grouped options, `((`, a quoted `(`, an alias set from `$(...)` or `git-commit` by its path, and
+ordinary commands refused as hiding one. The person chose that the main session doesn't have to stop every hidden
+commit: only a variable or substitution where git's name stands before `commit` is refused, with `git-commit` by its
+path and a redirection between git and its subcommand, and the rest is a minor. The round also took `cd` off the
+reviewers' list, refused an empty word anywhere in their commands, a process's files under `/proc` and more ways to
+name a credential file, and made the gate's subject git's first paragraph, which has to be one line. The third
+amendment had also refused gh's `--jq` and `--template` for the verifier, which it didn't say.

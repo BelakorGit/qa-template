@@ -9,6 +9,7 @@ docs/progress/ (AGENTS.md).
 from __future__ import annotations
 
 import functools
+import itertools
 import re
 import sys
 
@@ -118,16 +119,21 @@ def gate(
 ) -> list[str]:
     rules = policy()
     problems = list(problems)
-    # git's subject ends at a newline, not at a vertical tab or U+2028, where splitlines() ends it (the sixth round)
-    first = (message or "").strip().split("\n")[0] if (message or "").strip() else ""
-    match = re.match(rules["commit"]["message"], first)
+    # git's subject is the first paragraph, its lines joined by a space: it ends at a blank line, where a line of
+    # blanks, a carriage return too, counts as one, and not at a vertical tab or U+2028 (the sixth and seventh rounds).
+    # It has to be one line, as the first line is the subject to GitHub and to `git log --oneline` alike.
+    lines = (message or "").strip().split("\n")
+    paragraph = [line.rstrip() for line in itertools.takewhile(str.strip, lines)]
+    first = " ".join(paragraph)
+    match = re.match(rules["commit"]["message"], first) if len(paragraph) == 1 else None
     if not match:
         got = f"; got {first[:80]!r}" if first else ""
+        one_line = ", on one line with a blank line after it" if len(paragraph) > 1 else ""
         return [
             *problems,
             (
                 "Name the task in a conventional commit, e.g. "
-                f'`git commit -m "feat(kernel): settings sources [P0-04]"`{got}.'
+                f'`git commit -m "feat(kernel): settings sources [P0-04]"`{one_line}{got}.'
             ),
         ]
     tid = match.group("task")

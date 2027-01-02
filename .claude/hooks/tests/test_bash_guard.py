@@ -245,6 +245,23 @@ from _lib import split_shell, substitutions
         "grep -rf.env.local x README.md",
         "grep -rfsecrets/key x README.md",
         "git --work-tree=$(pwd)/docs checkout -- blueprint",
+        # The seventh round: a credential file after a group with a digit, in a glob, after $PWD or `..`, as a bare
+        # folder (46); the environment of a process (51); eval in <(...) (52); and the project's folder as git's -C,
+        # which stays judged
+        "grep -i3f.env.local x README.md",
+        "file -b0f.env.local",
+        "sed -n1f.env.local x",
+        "rg -g'*.env.local' KEY",
+        'grep -f"$PWD"/secrets/key x README.md',
+        "cat $(pwd)/secrets/key",
+        "cat docs/../secrets/key",
+        "cat .//secrets/key",
+        "tar -Csecrets -cf x.tar .",
+        "cat secret*/key",
+        "cat /proc/self/environ",
+        "diff <(true; eval 'cat .env.local') x",
+        "git -C $(git rev-parse --show-toplevel) checkout -- docs",
+        "cd pkg && git -C $(git rev-parse --show-toplevel) checkout -- docs",
     ],
 )
 def test_refused(repo: Repo, command: str) -> None:
@@ -375,6 +392,17 @@ EVERYDAY = [
     "if (( $n > 3 )); then echo 'commit them'; fi",
     'files=("$a" "$b"); echo "commit ${files[@]}"',
     "git diff --name-only | xargs grep -l commit",
+    # The seventh round: a program in a variable's folder, and other words the guard can't read, with the word
+    # commit elsewhere (48); a search for the word secret; and what the system says of itself under /proc
+    '"$HOME/.local/bin/uv" run pytest -k commit',
+    '"$TMPDIR/venv/bin/python" x.py commit',
+    'command -v "$tool" || echo "the commit hook needs $tool"',
+    "grep -rn git $(git ls-files docs) | grep commit",
+    "echo `which git`; echo commit",
+    'files=($(git diff --name-only) "$x"); echo "commit ${files[@]}"',
+    "[[ $x =~ ^(commit|push)$ ]] && echo y",
+    "grep -rn secret packages",
+    "cat /proc/cpuinfo",
 ]
 
 
@@ -528,6 +556,20 @@ def test_everyday_commands_are_allowed(repo: Repo, command: str) -> None:
         ("verifier", "gh run list -t '{{.}}'", False),
         ("code-reviewer", "git log -Ssecrets -- packages", True),
         ("code-reviewer", "rg -g'!.env' KEY", True),
+        # The seventh round: cd, after which another checks.py or repository answers (47); an empty word anywhere;
+        # the environment of a process (51); a digit in a group (46); and gh's value letters, which are no options
+        ("code-reviewer", "cd scratch && python3 .claude/hooks/checks.py next", False),
+        ("code-reviewer", "cd scratch/repo && git status", False),
+        ("verifier", "just verify ''", False),
+        ("verifier", "just check ''", False),
+        ("verifier", "cat /proc/self/environ", False),
+        ("code-reviewer", "cat /proc/self/environ", False),
+        ("code-reviewer", "grep -i3f.env.local x README.md", False),
+        ("verifier", "gh run view 123 -vq env", False),
+        ("verifier", "gh run view 123 -qenv", False),
+        ("verifier", "gh run list -btask/P0-13", True),
+        ("verifier", "gh run list -wtest.yml", True),
+        ("verifier", "gh run list -wtest", True),
     ],
 )
 def test_read_only_agents(repo: Repo, agent: str, command: str, allowed: bool) -> None:
