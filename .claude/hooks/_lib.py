@@ -163,10 +163,25 @@ def _inline_heredocs(command: str, i: int, pending: list[Heredoc], head: list[st
 
 def _arithmetic_end(text: str, i: int) -> int:
     """Just after the `))` that closes the arithmetic whose `((` starts at i, as in `$((1 << 2))` or `(( x++ ))`,
-    where `<<` is a shift and no heredoc."""
+    where `<<` is a shift and no heredoc. A parenthesis in quotes or in a `$(...)` in it doesn't count: the sixth
+    round of the phase 0 gate found that the `(` of `"$((1 + $(grep -c '(' f)))"` held it open past its end."""
     depth, j, n = 0, i, len(text)
     while j < n:
-        depth += {"(": 1, ")": -1}.get(text[j], 0)
+        c = text[j]
+        if c == "\\":
+            j += 2
+            continue
+        if c in "'\"":
+            close = text.find(c, j + 1)
+            j = n if close < 0 else close + 1
+            continue
+        if text.startswith("$(", j) and not text.startswith("$((", j):
+            j = substitution_end(text, j + 2) + 1
+            continue
+        if c == "`":
+            j = backquote_end(text, j + 1)
+            continue
+        depth += {"(": 1, ")": -1}.get(c, 0)
         j += 1
         if depth == 0:
             return j
@@ -263,9 +278,9 @@ def _split(command: str) -> tuple[list[Segment], list[tuple[int, int]], bool]:  
             head.append(command[i:end])  # `(( x << 2 ))`, though `((ls); cd docs)` is two subshells
             i = end
             continue
-        if command.startswith("$(", i):
+        if command.startswith(("$(", "<(", ">("), i):  # a process substitution keeps its heredocs too (the sixth round)
             nested += 1
-            head.append("$(")
+            head.append(command[i : i + 2])
             i += 2
             continue
         if nested and c in "()":
@@ -570,6 +585,7 @@ class Word(NamedTuple):
     text: str
     op: bool = False  # a redirection, or one of ( ) $( and the backquote
     line: int = 0  # how many line continuations come before it in the command
+    glued: bool = False  # it follows the word or operator before it with no space, as `$(` and `/x` in `a=$(b)/x`
 
 
 REDIRECT = re.compile(r"&>>|&>|>>|>\||>&|<<<|<<-|<<|<>|<&|>|<")
@@ -590,18 +606,20 @@ def shell_words(text: str) -> list[Word]:  # noqa: PLR0912, PLR0915
     buf: list[str] = []
     begun: int | None = None  # the line the current word began on
     line, i, n = 0, 0, len(text)
+    gap, glued = True, False  # a space since the last word or operator; whether the current word follows one
 
     def start() -> None:
-        nonlocal begun
+        nonlocal begun, glued
         if begun is None:
             begun = line
+            glued = bool(found) and not gap
 
     def end() -> None:
-        nonlocal begun
+        nonlocal begun, gap
         if begun is not None:
-            found.append(Word("".join(buf), line=begun))
+            found.append(Word("".join(buf), line=begun, glued=glued))
             buf.clear()
-            begun = None
+            begun, gap = None, False
 
     while i < n:
         c = text[i]
@@ -634,6 +652,7 @@ def shell_words(text: str) -> list[Word]:  # noqa: PLR0912, PLR0915
             i += 1
         elif c in " \t\n":
             end()
+            gap = True
             if c == "\n":
                 line += 1
             i += 1
@@ -647,14 +666,17 @@ def shell_words(text: str) -> list[Word]:  # noqa: PLR0912, PLR0915
                 begun = None
             else:
                 end()
+                glued = bool(found) and not gap
             match = REDIRECT.match(text, i)
             op = match.group(0) if match else c
-            found.append(Word(fd + op, op=True, line=line))
+            found.append(Word(fd + op, op=True, line=line, glued=glued))
+            gap = False
             i += len(op)
         elif c in "()`" or text.startswith("$(", i):
             end()
             op = "$(" if c == "$" else c
-            found.append(Word(op, op=True, line=line))
+            found.append(Word(op, op=True, line=line, glued=bool(found) and not gap))
+            gap = False
             i += len(op)
         else:
             start()
@@ -833,6 +855,54 @@ def git_alias(name: str, configs: list[str]) -> str | None:
     return git("config", "--get", f"alias.{name}").strip() or None
 
 
+def _past_substitution(found: list[Word], i: int) -> int:
+    """Just after the `)` or backquote that closes the substitution whose `$(` or backquote is found[i]."""
+    if found[i].text == "`":
+        j = next((j for j in range(i + 1, len(found)) if found[j].op and found[j].text == "`"), len(found))
+        return j + 1
+    depth = 0
+    for j in range(i, len(found)):
+        if found[j].op and found[j].text in ("$(", "("):
+            depth += 1
+        elif found[j].op and found[j].text == ")":
+            depth -= 1
+            if depth == 0:
+                return j + 1
+    return len(found)
+
+
+def _word_end(found: list[Word], i: int) -> int:
+    """Just after the shell word that starts at found[i], with the substitutions and text glued to it, as the `$(pwd)`
+    and `/.git` of `--git-dir=$(pwd)/.git` are."""
+    while True:
+        i = _past_substitution(found, i) if found[i].op and found[i].text in ("$(", "`") else i + 1
+        if i >= len(found) or not found[i].glued or (found[i].op and found[i].text not in ("$(", "`")):
+            return i
+
+
+def _git_options(found: list[Word], i: int) -> tuple[int, list[str], list[str]]:
+    """Where git's subcommand stands after its own options from found[i], and the `-c` settings and folders (`-C`,
+    `--work-tree`) among them. Each option and its value is passed over whole, with a substitution in it, as in
+    `git -C $(...) commit` or `-c x=$(...)`, which the sixth round of the phase 0 gate found hid the commit after it."""
+    configs: list[str] = []
+    chdir: list[str] = []
+    while i < len(found) and not found[i].op and found[i].text.startswith("-"):
+        option, end = found[i].text, _word_end(found, i)
+        if option.startswith("--work-tree="):
+            chdir.append(option.partition("=")[2] if end == i + 1 else "$(")  # a folder the guard can't know
+        elif option in ("-C", "--work-tree") and end > i + 1:
+            chdir.append("$(")  # -C$(pwd)
+        elif option in GIT_OPTIONS_WITH_VALUE and end == i + 1 and end < len(found):
+            value, end = found[end].text, _word_end(found, end)
+            whole = end == i + 2  # no substitution glued to the value, as in `-c core.hooksPath=$(...)`
+            if option == "-c":
+                configs.append(value if whole else f"{value}$(")  # the key stays known
+            elif option in ("-C", "--work-tree"):
+                chdir.append(value if whole else "$(")
+        i = end
+    return i, configs, chdir
+
+
 def git_calls(text: str) -> list[GitCall]:
     """The git commands in one command's words, wherever `git` stands: after a wrapper such as `time`, in a group,
     or after git's own options. An alias is resolved, so `git ci` is a commit when `ci` stands for commit."""
@@ -841,22 +911,12 @@ def git_calls(text: str) -> list[GitCall]:
     for k, word in enumerate(found):
         if word.op or (word.text != "git" and not word.text.endswith("/git")):
             continue
-        i, configs, chdir = k + 1, [], []
-        while i < len(found) and not found[i].op and found[i].text.startswith("-"):
-            option = found[i].text
-            if option.startswith("--work-tree="):
-                chdir.append(option.partition("=")[2])
-            if option in GIT_OPTIONS_WITH_VALUE:
-                value = found[i + 1].text if i + 1 < len(found) else ""
-                if option == "-c":
-                    configs.append(value)
-                elif option in ("-C", "--work-tree"):
-                    chdir.append(value)
-                i += 1
-            i += 1
-        if i >= len(found) or found[i].op:
+        i, configs, chdir = _git_options(found, k + 1)
+        if i >= len(found) or (found[i].op and found[i].text not in ("$(", "`")):
             continue
-        sub, args = found[i].text, found[i + 1 :]
+        # `$(` or the backquote where the subcommand is a substitution; with one glued on, as in `git push$(x)`, the
+        # subcommand is read as written
+        sub, args = found[i].text, found[_word_end(found, i) :]
         alias = None if sub in GIT_BUILTINS else git_alias(sub, configs)
         if alias and alias.startswith("!"):
             calls.append(GitCall(alias, args, plain=False, configs=tuple(configs), chdir=tuple(chdir)))
@@ -982,7 +1042,6 @@ ONLY_THE_INDEX = (
 OWN_SUBJECT = "No --fixup or --squash: git then writes a subject of its own in place of the one the gate read."
 COMMIT_PICKS = ("--only", "--include", "--interactive", "--patch", "--pathspec-from-file", "--pathspec-file-nul")
 COMMIT_OWN_SUBJECT = ("--fixup", "--squash")
-COMMIT_SHORT_PICKS = "oip"
 
 
 COMMIT_FORM = (
@@ -1014,14 +1073,18 @@ def commit_form(command: str) -> list[str] | None:
     written as `"$(cat <<'EOF' ... EOF)"`, which prints the heredoc as it is, and redirections, which `alone` judges.
     None for anything else. It reads the command as written: the phase 0 gate's third round found that an unquoted
     `$(cat <<'EOF' ...)` hid `-n` or a path, and the fourth that joining lines before reading the heredoc let a
-    backslash at a line's end hide its delimiter, where bash keeps the backslash. Outside quotes a backslash before a
-    newline is taken out and the word goes on, so `--a\\⏎men` is `--amen`, as the fifth round found."""
-    text = command.strip()
+    backslash at a line's end hide its delimiter, where bash keeps the backslash. A line continuation may stand only
+    between words: inside one, bash joins it to the next line, so `--a\\⏎men` is `--amen` and `x=\\⏎~` a home
+    folder's path, and after a redirection's target it goes on with the target (the fifth and sixth rounds). Only
+    bash's blanks, spaces, tabs and newlines, are taken off the ends, as a carriage return is part of a word."""
+    text = command.strip(" \t\n")
     said: list[str] = []
     word: list[str] | None = None
     i = 0
     while i < len(text):
-        if text.startswith("\\\n", i):  # a line continuation: taken out, the word goes on
+        if text.startswith("\\\n", i):  # a line continuation, which may stand only between words
+            if word is not None and text[i + 2 : i + 3] not in (" ", "\t"):
+                return None  # inside a word, which goes on with the next line
             i += 2
             continue
         if text[i] in " \t":
@@ -1049,9 +1112,8 @@ def _commit_part(text: str, i: int, starts_word: bool) -> tuple[str, str, int] |
     if starts_word and (message := _commit_heredoc(text, i)):
         return "message", *message
     if starts_word and (redirect := _COMMIT_REDIRECT.match(text, i)):
-        after = text[redirect.end() : redirect.end() + 2]
-        if after[:1] not in ("", " ", "\t") and after != "\\\n":
-            return None  # the target goes on, as in `> /tmp/x'-a'`, where bash writes /tmp/x-a and git gets no -a
+        if text[redirect.end() : redirect.end() + 1] not in ("", " ", "\t"):
+            return None  # the target goes on, as in `> /tmp/x'-a'` or `> /tmp/x\\⏎-a`, and git gets no -a
         return "redirect", redirect.group(0), redirect.end()
     if text[i] == "'":
         close = text.find("'", i + 1)

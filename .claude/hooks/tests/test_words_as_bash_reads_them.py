@@ -122,8 +122,8 @@ COMMITS = [
     f"git commit -sqm '{SUBJECT}'",
     f"git commit --message='{SUBJECT}' --all --signoff --quiet",
     f"git commit -m '{SUBJECT}' -m \"b\nc\"",
-    # A line continuation inside a word goes on with the word, as bash reads it: this is --author
-    f"git commit -m '{SUBJECT}' --a\\\nuthor 'A B <a@example.com>'",
+    # A line continuation at a word's end, before a blank, ends the word, as bash reads it
+    f"git commit -m '{SUBJECT}'\\\n  -m 'body'",
 ]
 
 
@@ -154,5 +154,31 @@ def test_a_commit_that_gives_git_another_option_is_refused(ready: Repo, tmp_path
     if "EOF)" in command and not any("-n" in words for words in got):
         pytest.skip("this bash doesn't end a heredoc at `EOF)`")
     assert any({"-n", "--no-verify"} & set(words) for words in got), got
+    assert decision(ready.bash(command)) == "deny"
+    assert decision(ready.gate(command)) == "deny"
+
+
+@pytest.mark.parametrize(
+    ("command", "bash_gives"),
+    [
+        # The sixth round of the phase 0 gate: a line continuation inside a word goes on with the word, so this is
+        # --author, and the person chose to refuse it in a commit (ADR 0028) ...
+        (f"git commit -m '{SUBJECT}' --a\\\nuthor 'A B <a@example.com>'", "--author"),
+        # ... also right after a redirection's target, whose file is then `out-a`, so git gets no -a (33) ...
+        (f"git commit -m '{SUBJECT}' > out\\\n-a", None),
+        # ... and before a `~`, which bash then turns into the home folder's path (34)
+        (f"git commit -m '{SUBJECT}' -m x=\\\n~", "x={home}"),
+        (f"git commit -m '{SUBJECT}' --trailer x=a:\\\n~", "x=a:{home}"),
+    ],
+)
+def test_a_line_continuation_inside_a_commits_word_is_refused(
+    ready: Repo, tmp_path: Path, command: str, bash_gives: str | None
+) -> None:
+    (got,) = bash_words(tmp_path, command, ("git",))
+    if bash_gives is None:
+        assert "-a" not in got, got
+    else:
+        assert bash_gives.format(home=tmp_path) in got, got
+    assert commit_form(command) is None
     assert decision(ready.bash(command)) == "deny"
     assert decision(ready.gate(command)) == "deny"

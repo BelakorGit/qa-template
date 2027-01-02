@@ -98,9 +98,10 @@ inline_code = ['\bpython(3(\.\d+)?)?\b[^|;&]*\s(-c\b|-(\s|$)|<<)', '\b(perl|ruby
                '(^|\s)(\S*/)?(ba|z|da|k)?sh\b[^|;&]*(\s-[a-zA-Z]*c\b|\s-(\s|$)|<<)']
 # A bare interpreter (no script file) runs the code a heredoc or a pipe feeds it.
 interpreters = '(\S*/)?(python(3(\.\d+)?)?|perl|ruby|node|deno|bun|(ba|z|da|k)?sh)'
-# Credential files no command may read. The sandbox enforces Read(./.env) but not the
-# Read(./.env.*) glob on Linux, so the guard names them. Checked on each word of a command, also after a short
-# option's letters, as in `grep -f.env.local` (the fifth round of the phase 0 gate).
+# Credential files no command may read. The sandbox hides them from every command through the Read deny rules (the
+# sixth round of the phase 0 gate found `rg -uuu` listing neither `.env.probe` nor `secrets/probe.txt`), and the
+# guard refuses a command that names one. Checked on each word of a command, also as the value after a short option's
+# letters, as in `grep -f.env.local` (the fifth round), but not in `git log -Ssecrets` or `rg -g'!.env'` (the sixth).
 secret_files = ['(^|/)\.env(\.[\w*?\[\]-]+|\*)*$', '^secrets(/|$)']
 secret_files_allow = ['(^|/)\.env\.(example|sample|template)$']
 # The same files named inside interpreter code

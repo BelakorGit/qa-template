@@ -237,14 +237,27 @@ def test_a_negated_option_is_refused(ready: Repo) -> None:
     out = ready.gate("git commit -m 'feat(calc): add numbers [P1-01]' --no-message -m wip")
     assert decision(out) == "deny"
     assert "`--no-message` isn't one of them" in reason(out)
-    ready.write("pkg/calc.py", "def add(a, b):\n    return b + a\n")
-    assert decision(ready.gate("git commit -a --no-all -m 'feat(calc): add numbers [P1-01]'")) == "deny"
+    # The sixth round of the phase 0 gate: the reason is asserted, as a change before it was refused for the verify run
+    out = ready.gate("git commit -a --no-all -m 'feat(calc): add numbers [P1-01]'")
+    assert decision(out) == "deny"
+    assert "`--no-all` isn't one of them" in reason(out)
+    assert decision(ready.gate("git commit -a -m 'feat(calc): add numbers [P1-01]'")) is None
 
 
 def test_a_message_over_several_lines(ready: Repo) -> None:
     message = "feat(calc): add numbers [P1-01]\n\nCo-Authored-By: Claude <noreply@anthropic.com>"
     out = ready.gate(f'git commit -m "{message}"')
     assert decision(out) is None
+
+
+@pytest.mark.parametrize("mark", ["\v", "\u2028"])
+def test_the_subject_ends_where_git_ends_it(ready: Repo, mark: str) -> None:
+    """git's subject ends at a newline, not at a vertical tab or U+2028, where splitlines() ended it (the sixth round
+    of the phase 0 gate), so the task id before one isn't at the subject's end."""
+    out = ready.gate(f"git commit -m 'feat(calc): add numbers [P1-01]{mark}and more'")
+    assert decision(out) == "deny"
+    assert "Name the task in a conventional commit" in reason(out)
+    assert "and more'" in reason(out)  # the subject the gate read goes on past the mark
 
 
 ROW = "| [P1-01](tasks/P1-01.md) | Add numbers | - | claude | {} |\n"
